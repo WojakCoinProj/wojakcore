@@ -72,6 +72,13 @@ public:
         consensus.nPowTargetTimespan = 6 * 60;
         consensus.nPowTargetSpacing = 2 * 60;
         consensus.nDifficultyV2ForkHeight = 1000;
+        // DAA V3: absolute ASERT (3h half-life); RTT layer disabled (0) so
+        // UpdateTime() / getblocktemplate cannot cause bad-diffbits on mainnet.
+        // Anchor is block 270999 (activation height - 1).
+        consensus.nAsertActivationHeight = 271000;
+        consensus.nAsertHalfLife = 3 * 60 * 60;           // 3 hours — normal mining stability
+        consensus.nAsertRttStartDelay = 15 * 60 + 2 * 60; // unused while nAsertRttHalfLife == 0
+        consensus.nAsertRttHalfLife = 0;                  // RTT disabled on mainnet
         consensus.nMaxReorgDepth = 20;
         consensus.nReorgLimitActivationHeight = 151600;
         consensus.nMaxFutureBlockTimeActivationHeight = 190000;
@@ -176,6 +183,11 @@ public:
         consensus.nPowTargetTimespan = 6 * 60;
         consensus.nPowTargetSpacing = 2 * 60;
         consensus.nDifficultyV2ForkHeight = 1000;
+        // Testnet: DAA V3 always on (matches time-warp already active at height 0)
+        consensus.nAsertActivationHeight = 0;
+        consensus.nAsertHalfLife = 3 * 60 * 60;
+        consensus.nAsertRttStartDelay = 15 * 60 + 2 * 60;
+        consensus.nAsertRttHalfLife = 15 * 60;
         consensus.nMaxReorgDepth = 200;
         consensus.nReorgLimitActivationHeight = 0;
         consensus.nMaxFutureBlockTimeActivationHeight = 0;
@@ -264,6 +276,11 @@ public:
         consensus.nPowTargetTimespan = 6 * 60;
         consensus.nPowTargetSpacing = 2 * 60;
         consensus.nDifficultyV2ForkHeight = 0;
+        // Regtest: DAA disabled via fPowNoRetargeting; ASERT height unused
+        consensus.nAsertActivationHeight = -1;
+        consensus.nAsertHalfLife = 3 * 60 * 60;
+        consensus.nAsertRttStartDelay = 15 * 60 + 2 * 60;
+        consensus.nAsertRttHalfLife = 15 * 60;
         consensus.nMaxReorgDepth = 0;
         consensus.nReorgLimitActivationHeight = 0;
         consensus.nMaxFutureBlockTimeActivationHeight = 0;

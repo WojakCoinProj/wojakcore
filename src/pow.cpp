@@ -1,6 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2018 The Bitcoin Core developers
-// Copyright (c) 2024 WojakCoin developers
+// Copyright (c) 2024-2026 WojakCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -10,8 +10,15 @@
 #include <chain.h>
 #include <primitives/block.h>
 #include <uint256.h>
-#include <util/system.h>
 
+#include <algorithm>
+#include <cassert>
+#include <cstdlib>
+
+// ---------------------------------------------------------------------------
+// Legacy V2 DAA (24-block target average). Used between nDifficultyV2ForkHeight
+// and nAsertActivationHeight. Kept for historical validation only.
+// ---------------------------------------------------------------------------
 unsigned int GetNextWorkRequiredV2(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params& params)
 {
     const int64_t nBlocksToAverage = 24;
@@ -70,16 +77,188 @@ unsigned int GetNextWorkRequiredV2(const CBlockIndex* pindexLast, const CBlockHe
     return bnNew.GetCompact();
 }
 
+// ---------------------------------------------------------------------------
+// DAA V3 — calm absolute ASERT + *delayed* RTT (stall / difflock escape only).
+//
+// Design goals (Wojak is multipool-volatile, not BCH-stable hashrate):
+//  - Baseline ASERT with a *few-hour* half-life keeps block cadence stable
+//    under normal variance. Not panic-reactive; overshoot stays modest.
+//  - RTT must NOT act on every block. Continuous short RTT overshoots badly.
+//  - RTT starts only after solvetime > (FTL + blocktime): one block may stall
+//    through the future-time window, then difficulty eases automatically to
+//    break difflock from a prior hashrate spike. Under stable hash, RTT is idle.
+//  - Absolute ASERT uses a fixed pre-activation anchor; RTT nBits do not
+//    accumulate into the long-term schedule.
+//
+// Layer 1 (always, candidate nTime ignored):
+//   base = anchor * 2^((t_tip - t_ref - (h_tip - h_ref + 1)*T) / τ)
+// Layer 2 (only if pblock and st > rtt_start):
+//   next = base * 2^((st - rtt_start) / τ_rtt)
+//   with rtt_start = FTL + T (= 15m + 2m), τ ≈ few hours, τ_rtt = 15m.
+//
+// Note: KMD assetchain "stuck POW" behaviour is POS-ratio gating (need POS
+// after enough POW), not a pure PoW RTT DAA — do not conflate the two.
+// ---------------------------------------------------------------------------
+
+arith_uint256 CalculateASERT(const arith_uint256& refTarget,
+                             const int64_t nPowTargetSpacing,
+                             const int64_t nTimeDiff,
+                             const int64_t nHeightDiff,
+                             const arith_uint256& powLimit,
+                             const int64_t nHalfLife)
+{
+    // Input target must never be zero nor exceed powLimit.
+    assert(refTarget > 0 && refTarget <= powLimit);
+    assert(nHalfLife > 0);
+    assert(nHeightDiff >= 0);
+
+    // ASERT formula (ideal real numbers):
+    //   new_target = old_target * 2^((nTimeDiff - nPowTargetSpacing * (nHeightDiff + 1)) / nHalfLife)
+    //
+    // Integer aserti3-2d: 16.16 fixed-point exponent + cubic approx of 2^frac.
+
+    // Keep the product inside int64 before the / nHalfLife (same bound as BCH).
+    assert(llabs(nTimeDiff - nPowTargetSpacing * nHeightDiff) < (1ll << (63 - 16)));
+    const int64_t exponent = ((nTimeDiff - nPowTargetSpacing * (nHeightDiff + 1)) * 65536) / nHalfLife;
+
+    // Arithmetic right-shift required for negative exponents (floor division).
+    static_assert(int64_t(-1) >> 1 == int64_t(-1),
+                  "ASERT algorithm needs arithmetic shift support");
+
+    int64_t shifts = exponent >> 16;
+    const auto frac = uint16_t(exponent);
+    assert(exponent == (shifts * 65536) + frac);
+
+    // 2^x ≈ 1 + 0.695502049 x + 0.2262698 x^2 + 0.0782318 x^3  for 0 <= x < 1
+    // (error vs true 2^x < 0.013%). Factor is scaled by 65536.
+    const uint32_t factor = 65536 + ((
+        + 195766423245049ull * frac
+        + 971821376ull * frac * frac
+        + 5127ull * frac * frac * frac
+        + (1ull << 47)
+        ) >> 48);
+
+    // this is always < 2^241 when refTarget has enough leading zeros (mainnet powLimit)
+    arith_uint256 nextTarget = refTarget * factor;
+
+    // Apply 2^(integer part) and undo the extra *65536 from `factor`.
+    shifts -= 16;
+    if (shifts <= 0) {
+        nextTarget >>= -shifts;
+    } else {
+        const auto nextTargetShifted = nextTarget << shifts;
+        if ((nextTargetShifted >> shifts) != nextTarget) {
+            // Would have overflowed 256 bits → treat as powLimit.
+            nextTarget = powLimit;
+        } else {
+            nextTarget = nextTargetShifted;
+        }
+    }
+
+    if (nextTarget == 0) {
+        nextTarget = arith_uint256(1);
+    } else if (nextTarget > powLimit) {
+        nextTarget = powLimit;
+    }
+
+    return nextTarget;
+}
+
+unsigned int GetNextWorkRequiredASERT(const CBlockIndex* pindexLast, const CBlockHeader* pblock, const Consensus::Params& params)
+{
+    assert(pindexLast != nullptr);
+
+    const arith_uint256 powLimit = UintToArith256(params.powLimit);
+
+    // Testnet / regtest: allow min-difficulty if the tip is stale (legacy rule).
+    if (params.fPowAllowMinDifficultyBlocks && pblock != nullptr &&
+        pblock->GetBlockTime() > pindexLast->GetBlockTime() + 2 * params.nPowTargetSpacing) {
+        return powLimit.GetCompact();
+    }
+
+    // Anchor = last pre-ASERT block (activation height - 1). Absolute schedule
+    // forever references this block — intermediate RTT nBits do not accumulate error.
+    const int nAnchorHeight = std::max(0, params.nAsertActivationHeight - 1);
+    assert(pindexLast->nHeight >= nAnchorHeight);
+
+    const CBlockIndex* pindexAnchor = pindexLast->GetAncestor(nAnchorHeight);
+    assert(pindexAnchor != nullptr);
+
+    const int64_t nAnchorPrevTime = pindexAnchor->pprev
+        ? pindexAnchor->pprev->GetBlockTime()
+        : pindexAnchor->GetBlockTime();
+
+    bool fNegative = false, fOverflow = false;
+    arith_uint256 refTarget;
+    refTarget.SetCompact(pindexAnchor->nBits, &fNegative, &fOverflow);
+    if (fNegative || fOverflow || refTarget == 0 || refTarget > powLimit) {
+        return powLimit.GetCompact();
+    }
+
+    // --- Layer 1: baseline absolute ASERT (candidate nTime ignored) ---
+    const int64_t nTimeDiff = pindexLast->GetBlockTime() - nAnchorPrevTime;
+    const int64_t nHeightDiff = static_cast<int64_t>(pindexLast->nHeight) - pindexAnchor->nHeight;
+
+    arith_uint256 nextTarget = CalculateASERT(
+        refTarget,
+        params.nPowTargetSpacing,
+        nTimeDiff,
+        nHeightDiff,
+        powLimit,
+        params.nAsertHalfLife);
+
+    // --- Layer 2: delayed RTT — only near stall / difflock ---
+    // Silent while st ≤ rtt_start (normal mining + full FTL window).
+    // After that, ease only on *excess* time so we do not swing every block.
+    //   next = base * 2^((st - rtt_start) / τ_rtt)
+    if (params.nAsertRttHalfLife > 0 && params.nAsertRttStartDelay > 0 && pblock != nullptr) {
+        const int64_t st = pblock->GetBlockTime() - pindexLast->GetBlockTime();
+        const int64_t rttStart = params.nAsertRttStartDelay;
+        if (st > rttStart) {
+            int64_t excess = st - rttStart;
+            // Cap excess to limit pathological timestamps (FTL already bounds future).
+            const int64_t excessCap = params.nAsertRttHalfLife * 32;
+            if (excess > excessCap) excess = excessCap;
+            // CalculateASERT(base, T, excess+T, 0) => base * 2^((excess+T-T)/τ) = base * 2^(excess/τ)
+            nextTarget = CalculateASERT(
+                nextTarget,
+                params.nPowTargetSpacing,
+                excess + params.nPowTargetSpacing,
+                /*nHeightDiff=*/0,
+                powLimit,
+                params.nAsertRttHalfLife);
+        }
+    }
+
+    return nextTarget.GetCompact();
+}
+
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params& params)
 {
     assert(pindexLast != nullptr);
-    unsigned int nProofOfWorkLimit = UintToArith256(params.powLimit).GetCompact();
 
-    // WojakCoin: V2 difficulty algorithm fork
-    if (params.nDifficultyV2ForkHeight > 0 && pindexLast->nHeight + 1 >= params.nDifficultyV2ForkHeight)
+    if (params.fPowNoRetargeting)
+        return pindexLast->nBits;
+
+    const int nNextHeight = pindexLast->nHeight + 1;
+
+    // WojakCoin: ASERT DAA (activates with time-warp fix at nAsertActivationHeight).
+    // nAsertActivationHeight == 0 → always active from height 1 (testnet).
+    // nAsertActivationHeight  < 0 → disabled.
+    if (params.nAsertActivationHeight >= 0 && nNextHeight >= params.nAsertActivationHeight) {
+        const int nAnchorHeight = std::max(0, params.nAsertActivationHeight - 1);
+        if (pindexLast->nHeight >= nAnchorHeight) {
+            return GetNextWorkRequiredASERT(pindexLast, pblock, params);
+        }
+    }
+
+    // WojakCoin: V2 difficulty algorithm (pre-ASERT)
+    if (params.nDifficultyV2ForkHeight > 0 && nNextHeight >= params.nDifficultyV2ForkHeight)
         return GetNextWorkRequiredV2(pindexLast, pblock, params);
 
-    if ((pindexLast->nHeight+1) % params.DifficultyAdjustmentInterval() != 0)
+    unsigned int nProofOfWorkLimit = UintToArith256(params.powLimit).GetCompact();
+
+    if (nNextHeight % params.DifficultyAdjustmentInterval() != 0)
     {
         if (params.fPowAllowMinDifficultyBlocks)
         {

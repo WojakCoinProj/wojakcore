@@ -182,4 +182,266 @@ BOOST_AUTO_TEST_CASE(ChainParams_SIGNET_sanity)
     sanity_check_chainparams(*m_node.args, CBaseChainParams::SIGNET);
 }
 
+/* ---- DAA V3: calm ASERT + delayed RTT unit tests ---- */
+
+static Consensus::Params MakeV3Params(const Consensus::Params& base)
+{
+    Consensus::Params p = base;
+    p.nAsertActivationHeight = 5;
+    p.nAsertHalfLife = 3 * 60 * 60;
+    p.nAsertRttStartDelay = 15 * 60 + 2 * 60; // FTL + T
+    p.nAsertRttHalfLife = 15 * 60;
+    p.nDifficultyV2ForkHeight = 0;
+    p.fPowAllowMinDifficultyBlocks = false;
+    p.fPowNoRetargeting = false;
+    return p;
+}
+
+BOOST_AUTO_TEST_CASE(asert_on_schedule_unchanged)
+{
+    const arith_uint256 powLimit = UintToArith256(uint256S("00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"));
+    arith_uint256 ref;
+    ref.SetCompact(0x1d00ffff);
+    const int64_t T = 120;
+    const int64_t halfLife = 3 * 60 * 60;
+
+    arith_uint256 next = CalculateASERT(ref, T, /*nTimeDiff=*/T, /*nHeightDiff=*/0, powLimit, halfLife);
+    BOOST_CHECK_EQUAL(next.GetCompact(), ref.GetCompact());
+}
+
+BOOST_AUTO_TEST_CASE(asert_behind_schedule_eases)
+{
+    const arith_uint256 powLimit = UintToArith256(uint256S("00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"));
+    arith_uint256 ref;
+    ref.SetCompact(0x1c0fffff);
+    const int64_t T = 120;
+    const int64_t halfLife = 3 * 60 * 60;
+
+    const int64_t nTimeDiff = T + halfLife;
+    arith_uint256 next = CalculateASERT(ref, T, nTimeDiff, 0, powLimit, halfLife);
+
+    arith_uint256 twice = ref << 1;
+    BOOST_CHECK(next > ref);
+    arith_uint256 lo = (twice * 999) / 1000;
+    arith_uint256 hi = (twice * 1001) / 1000;
+    BOOST_CHECK(next >= lo && next <= hi);
+}
+
+BOOST_AUTO_TEST_CASE(asert_ahead_schedule_hardens)
+{
+    const arith_uint256 powLimit = UintToArith256(uint256S("00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"));
+    arith_uint256 ref;
+    ref.SetCompact(0x1c0fffff);
+    const int64_t T = 120;
+    const int64_t halfLife = 3 * 60 * 60;
+
+    const int64_t nHeightDiff = halfLife / T;
+    const int64_t nTimeDiff = T;
+    arith_uint256 next = CalculateASERT(ref, T, nTimeDiff, nHeightDiff, powLimit, halfLife);
+
+    arith_uint256 half = ref >> 1;
+    BOOST_CHECK(next < ref);
+    arith_uint256 lo = (half * 999) / 1000;
+    arith_uint256 hi = (half * 1001) / 1000;
+    BOOST_CHECK(next >= lo && next <= hi);
+}
+
+BOOST_AUTO_TEST_CASE(asert_clamps_to_pow_limit)
+{
+    const arith_uint256 powLimit = UintToArith256(uint256S("00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"));
+    arith_uint256 ref = powLimit >> 1;
+    const int64_t T = 120;
+    const int64_t halfLife = 3 * 60 * 60;
+    const int64_t nTimeDiff = T + halfLife * 40;
+    arith_uint256 next = CalculateASERT(ref, T, nTimeDiff, 0, powLimit, halfLife);
+    BOOST_CHECK(next <= powLimit);
+    BOOST_CHECK_EQUAL(next.GetCompact(), powLimit.GetCompact());
+}
+
+BOOST_AUTO_TEST_CASE(asert_mainnet_params)
+{
+    const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    const auto& c = chainParams->GetConsensus();
+    BOOST_CHECK(c.nAsertActivationHeight >= c.nMaxFutureBlockTimeActivationHeight);
+    BOOST_CHECK_EQUAL(c.nAsertActivationHeight, 271000);
+    BOOST_CHECK_EQUAL(c.nAsertHalfLife, 3 * 60 * 60);
+    BOOST_CHECK_EQUAL(c.nAsertRttHalfLife, 0);
+}
+
+BOOST_AUTO_TEST_CASE(asert_rtt_disabled_ignores_candidate_time)
+{
+    // Mainnet runs with nAsertRttHalfLife == 0: candidate block nTime must not
+    // alter nBits even during a long stall (prevents bad-diffbits with getblocktemplate).
+    const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    Consensus::Params params = MakeV3Params(chainParams->GetConsensus());
+    params.nAsertRttHalfLife = 0;
+
+    const int N = 20;
+    std::vector<CBlockIndex> blocks(N);
+    const int64_t t0 = 1700000000;
+    const unsigned int nBits = 0x1c0fffff;
+    for (int i = 0; i < N; i++) {
+        blocks[i].pprev = i ? &blocks[i - 1] : nullptr;
+        blocks[i].nHeight = i;
+        blocks[i].nTime = t0 + i * params.nPowTargetSpacing;
+        blocks[i].nBits = nBits;
+        blocks[i].nStatus = BLOCK_VALID_TREE;
+        blocks[i].phashBlock = nullptr;
+    }
+
+    CBlockHeader normalHdr;
+    normalHdr.nTime = blocks[N - 1].nTime + params.nPowTargetSpacing;
+    CBlockHeader stallHdr;
+    stallHdr.nTime = blocks[N - 1].nTime + 2 * 60 * 60; // +2h stall
+
+    unsigned int bitsNull = GetNextWorkRequired(&blocks[N - 1], nullptr, params);
+    unsigned int bitsNormal = GetNextWorkRequired(&blocks[N - 1], &normalHdr, params);
+    unsigned int bitsStall = GetNextWorkRequired(&blocks[N - 1], &stallHdr, params);
+    BOOST_CHECK_EQUAL(bitsNull, bitsNormal);
+    BOOST_CHECK_EQUAL(bitsNormal, bitsStall);
+}
+
+BOOST_AUTO_TEST_CASE(asert_pre_activation_uses_v2)
+{
+    const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    Consensus::Params params = chainParams->GetConsensus();
+    params.nDifficultyV2ForkHeight = 10;
+    params.nAsertActivationHeight = 40;
+    params.nAsertHalfLife = 3 * 60 * 60;
+    params.nAsertRttHalfLife = 0;
+
+    const int N = 40; // heights 0..39
+    std::vector<CBlockIndex> blocks(N);
+    const int64_t t0 = 1700000000;
+    const unsigned int nBits = 0x1c0fffff;
+    for (int i = 0; i < N; i++) {
+        blocks[i].pprev = i ? &blocks[i - 1] : nullptr;
+        blocks[i].nHeight = i;
+        blocks[i].nTime = t0 + i * params.nPowTargetSpacing;
+        blocks[i].nBits = nBits;
+        blocks[i].nStatus = BLOCK_VALID_TREE;
+        blocks[i].phashBlock = nullptr;
+    }
+
+    CBlockHeader hdr;
+    hdr.nTime = blocks[38].nTime + params.nPowTargetSpacing;
+    // Next height 39 (< 40) must use V2 identically
+    BOOST_CHECK_EQUAL(
+        GetNextWorkRequired(&blocks[38], &hdr, params),
+        GetNextWorkRequiredV2(&blocks[38], &hdr, params));
+
+    // Next height 40 (== 40) must use ASERT anchored at block 39
+    hdr.nTime = blocks[39].nTime + params.nPowTargetSpacing;
+    BOOST_CHECK_EQUAL(
+        GetNextWorkRequired(&blocks[39], &hdr, params),
+        GetNextWorkRequiredASERT(&blocks[39], &hdr, params));
+}
+
+BOOST_AUTO_TEST_CASE(asert_chain_stall_recovers)
+{
+    // Prior tip gap of 3h: baseline ASERT alone must ease next target.
+    const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    Consensus::Params params = MakeV3Params(chainParams->GetConsensus());
+
+    const int N = 40;
+    std::vector<CBlockIndex> blocks(N);
+    const int64_t t0 = 1700000000;
+    const unsigned int nBits = 0x1c0fffff;
+
+    for (int i = 0; i < N; i++) {
+        blocks[i].pprev = i ? &blocks[i - 1] : nullptr;
+        blocks[i].nHeight = i;
+        if (i == 0) {
+            blocks[i].nTime = t0;
+        } else if (i < N - 1) {
+            blocks[i].nTime = blocks[i - 1].nTime + params.nPowTargetSpacing;
+        } else {
+            blocks[i].nTime = blocks[i - 1].nTime + 3 * 60 * 60; // 3h gap on tip
+        }
+        blocks[i].nBits = nBits;
+        blocks[i].nStatus = BLOCK_VALID_TREE;
+        blocks[i].phashBlock = nullptr;
+    }
+
+    // On-time candidate: RTT silent (st = T << rtt_start); only baseline acts
+    CBlockHeader hdr;
+    hdr.nTime = blocks[N - 1].nTime + params.nPowTargetSpacing;
+
+    unsigned int nextBits = GetNextWorkRequired(&blocks[N - 1], &hdr, params);
+
+    arith_uint256 tipTarget, nextTarget;
+    tipTarget.SetCompact(nBits);
+    nextTarget.SetCompact(nextBits);
+    BOOST_CHECK(nextTarget > tipTarget);
+}
+
+BOOST_AUTO_TEST_CASE(asert_rtt_silent_before_delay)
+{
+    // Normal / FTL-window solvetimes: RTT must not change nBits vs pure baseline.
+    const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    Consensus::Params params = MakeV3Params(chainParams->GetConsensus());
+    Consensus::Params noRtt = params;
+    noRtt.nAsertRttHalfLife = 0;
+
+    const int N = 20;
+    std::vector<CBlockIndex> blocks(N);
+    const int64_t t0 = 1700000000;
+    const unsigned int nBits = 0x1c0fffff;
+    for (int i = 0; i < N; i++) {
+        blocks[i].pprev = i ? &blocks[i - 1] : nullptr;
+        blocks[i].nHeight = i;
+        blocks[i].nTime = t0 + i * params.nPowTargetSpacing;
+        blocks[i].nBits = nBits;
+        blocks[i].nStatus = BLOCK_VALID_TREE;
+        blocks[i].phashBlock = nullptr;
+    }
+
+    // st = rtt_start exactly → still silent (only st > delay engages)
+    CBlockHeader atDelay;
+    atDelay.nTime = blocks[N - 1].nTime + params.nAsertRttStartDelay;
+    // st just under delay
+    CBlockHeader under;
+    under.nTime = blocks[N - 1].nTime + params.nAsertRttStartDelay - 1;
+
+    BOOST_CHECK_EQUAL(
+        GetNextWorkRequired(&blocks[N - 1], &atDelay, params),
+        GetNextWorkRequired(&blocks[N - 1], &atDelay, noRtt));
+    BOOST_CHECK_EQUAL(
+        GetNextWorkRequired(&blocks[N - 1], &under, params),
+        GetNextWorkRequired(&blocks[N - 1], &under, noRtt));
+}
+
+BOOST_AUTO_TEST_CASE(asert_rtt_eases_only_after_delay)
+{
+    // Past FTL+T: RTT engages; further excess → easier than at the threshold.
+    const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    Consensus::Params params = MakeV3Params(chainParams->GetConsensus());
+
+    const int N = 20;
+    std::vector<CBlockIndex> blocks(N);
+    const int64_t t0 = 1700000000;
+    const unsigned int nBits = 0x1c0fffff;
+    for (int i = 0; i < N; i++) {
+        blocks[i].pprev = i ? &blocks[i - 1] : nullptr;
+        blocks[i].nHeight = i;
+        blocks[i].nTime = t0 + i * params.nPowTargetSpacing;
+        blocks[i].nBits = nBits;
+        blocks[i].nStatus = BLOCK_VALID_TREE;
+        blocks[i].phashBlock = nullptr;
+    }
+
+    CBlockHeader atStart;
+    atStart.nTime = blocks[N - 1].nTime + params.nAsertRttStartDelay; // no RTT yet
+    CBlockHeader deepStall;
+    deepStall.nTime = blocks[N - 1].nTime + params.nAsertRttStartDelay + 15 * 60; // +1 RTT half-life excess
+
+    unsigned int bitsStart = GetNextWorkRequired(&blocks[N - 1], &atStart, params);
+    unsigned int bitsDeep = GetNextWorkRequired(&blocks[N - 1], &deepStall, params);
+
+    arith_uint256 tStart, tDeep;
+    tStart.SetCompact(bitsStart);
+    tDeep.SetCompact(bitsDeep);
+    BOOST_CHECK(tDeep > tStart);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
