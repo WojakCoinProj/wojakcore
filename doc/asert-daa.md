@@ -11,7 +11,7 @@ V3 goals:
 2. **Near stall / difflock only** — **delayed RTT** eases *this* block after FTL+blocktime  
 3. **Stable hashrate** — RTT stays completely idle  
 
-Activates at height **190000** with the 15-minute max future block time rule.
+Activates on mainnet at height **271000** (est. Monday, Dec 28, 2026) with the RTT layer disabled (`nAsertRttHalfLife = 0`).
 
 ## Why not the previous short-τ + continuous RTT draft
 
@@ -32,7 +32,7 @@ base = anchor_target * 2^((t_tip − t_ref − (h_tip − h_ref + 1)·T) / τ)
 ```
 
 - `T = 120 s`
-- Anchor = block **189999** (fixed; no nBits error accumulation)
+- Anchor = block **270999** (fixed; no nBits error accumulation)
 - Candidate `nTime` **ignored** for the schedule
 - Integer **aserti3-2d** (BCH/eCash)
 
@@ -68,17 +68,17 @@ else:
 
 | Param | Value | Role |
 |-------|--------|------|
-| `nAsertActivationHeight` | **190000** | With time-warp FTL |
+| `nAsertActivationHeight` | **271000** | Activates est. Monday, Dec 28, 2026 |
 | `nAsertHalfLife` | **10800** (3 h) | Calm baseline |
-| `nAsertRttStartDelay` | **1020** (15m+2m) | RTT silent until stall window |
-| `nAsertRttHalfLife` | **900** (15 m) | Ease only *excess* after delay |
-| Anchor | height **189999** | Absolute ASERT reference |
+| `nAsertRttStartDelay` | **1020** (15m+2m) | Unused on mainnet while RTT is disabled |
+| `nAsertRttHalfLife` | **0** (disabled) | RTT disabled on mainnet (`UpdateTime()` / GBT safety) |
+| Anchor | height **270999** | Absolute ASERT reference |
 
 ## Networks
 
 | Network | Behaviour |
 |---------|-----------|
-| mainnet | V3 from 190000; V2 for 1000 ≤ h < 190000 |
+| mainnet | V3 (baseline ASERT, RTT disabled) from 271000; V2 for 1000 ≤ h < 271000 |
 | testnet | V3 always on |
 | regtest | unchanged (`fPowNoRetargeting`) |
 

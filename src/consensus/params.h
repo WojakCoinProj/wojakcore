@@ -93,8 +93,8 @@ struct Params {
     int nDifficultyV2ForkHeight;
     /**
      * WojakCoin: Height of the first block whose *nBits* use DAA V3
-     * (absolute ASERT baseline + delayed RTT stall escape). Must match
-     * nMaxFutureBlockTimeActivationHeight (mainnet: 190000).
+     * (absolute ASERT baseline; delayed RTT disabled on mainnet).
+     * Mainnet: 271000 (est. Monday, Dec 28, 2026).
      * 0 = always-on (testnet); negative = disabled (regtest / fPowNoRetargeting).
      */
     int nAsertActivationHeight;
