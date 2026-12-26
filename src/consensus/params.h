@@ -91,6 +91,31 @@ struct Params {
     int64_t DifficultyAdjustmentInterval() const { return nPowTargetTimespan / nPowTargetSpacing; }
     /** WojakCoin: DAA V2 fork activation height */
     int nDifficultyV2ForkHeight;
+    /**
+     * WojakCoin: Height of the first block whose *nBits* use DAA V3
+     * (absolute ASERT baseline + delayed RTT stall escape). Must match
+     * nMaxFutureBlockTimeActivationHeight (mainnet: 190000).
+     * 0 = always-on (testnet); negative = disabled (regtest / fPowNoRetargeting).
+     */
+    int nAsertActivationHeight;
+    /**
+     * Baseline absolute ASERT half-life (seconds). One half-life of schedule
+     * lag → 2× target. Few hours keeps block cadence stable under normal
+     * hashrate variance (not multipool panic-reactive).
+     */
+    int64_t nAsertHalfLife;
+    /**
+     * Delayed RTT: solvetime must exceed this many seconds past the parent
+     * before RTT eases *this* block. Intended as FTL + blocktime so normal
+     * mining never triggers RTT; only near-stall / difflock does.
+     * 0 with nAsertRttHalfLife>0 would mean RTT from the first second (avoid).
+     */
+    int64_t nAsertRttStartDelay;
+    /**
+     * RTT half-life (seconds) applied only to *excess* solvetime after
+     * nAsertRttStartDelay. 0 disables RTT entirely (pure baseline ASERT).
+     */
+    int64_t nAsertRttHalfLife;
     /** WojakCoin: Maximum reorg depth allowed */
     int nMaxReorgDepth;
     /** WojakCoin: Height at which reorg limit activates */
