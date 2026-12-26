@@ -2698,16 +2698,9 @@ bool CChainState::ConnectTip(BlockValidationState& state, const CChainParams& ch
  * known to be invalid (it's however far from certain to be valid).
  */
 CBlockIndex* CChainState::FindMostWorkChain() {
-    do {
-        CBlockIndex *pindexNew = nullptr;
-
-        // Find the best candidate header.
-        {
-            std::set<CBlockIndex*, CBlockIndexWorkComparator>::reverse_iterator it = setBlockIndexCandidates.rbegin();
-            if (it == setBlockIndexCandidates.rend())
-                return nullptr;
-            pindexNew = *it;
-        }
+    std::set<CBlockIndex*, CBlockIndexWorkComparator>::reverse_iterator it = setBlockIndexCandidates.rbegin();
+    while (it != setBlockIndexCandidates.rend()) {
+        CBlockIndex *pindexNew = *it;
 
         // Check whether all blocks on the path between the currently active chain and the candidate are valid.
         // Just going until the active chain is an optimization, as we know all blocks in it are valid already.
@@ -2747,9 +2740,32 @@ CBlockIndex* CChainState::FindMostWorkChain() {
             }
             pindexTest = pindexTest->pprev;
         }
-        if (!fInvalidAncestor)
-            return pindexNew;
-    } while(true);
+        if (fInvalidAncestor) {
+            it = setBlockIndexCandidates.rbegin();
+            continue;
+        }
+
+        const Consensus::Params& consensusParams = Params().GetConsensus();
+        const CBlockIndex* tip = m_chain.Tip();
+        int64_t maxReorgDepth = gArgs.GetArg("-maxreorgdepth", -1);
+        if (maxReorgDepth < 0) {
+            maxReorgDepth = consensusParams.nMaxReorgDepth;
+        }
+        if (tip && maxReorgDepth > 0 && tip->nHeight >= consensusParams.nReorgLimitActivationHeight && !IsInitialBlockDownload()) {
+            const CBlockIndex* fork = m_chain.FindFork(pindexNew);
+            if (fork && tip->nHeight - fork->nHeight > maxReorgDepth) {
+                LogPrintf("WARNING: %s: refusing reorg of depth %d (max=%d) from %s (height %d) to %s (height %d), fork at %s (height %d)\n",
+                          __func__, tip->nHeight - fork->nHeight, maxReorgDepth,
+                          tip->GetBlockHash().ToString(), tip->nHeight,
+                          pindexNew->GetBlockHash().ToString(), pindexNew->nHeight,
+                          fork->GetBlockHash().ToString(), fork->nHeight);
+                ++it;
+                continue;
+            }
+        }
+        return pindexNew;
+    }
+    return nullptr;
 }
 
 /** Delete all entries in setBlockIndexCandidates that are worse than the current tip. */

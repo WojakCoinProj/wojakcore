@@ -86,8 +86,8 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].min_activation_height = std::numeric_limits<int>::max();
-        consensus.nMinimumChainWork = uint256S("0x0000000000000000000000000000000000000000000000000000000000010000");
-        consensus.defaultAssumeValid = uint256S("0x00");
+        consensus.nMinimumChainWork = uint256S("0x0000000000000000000000000000000000000000000013a9248ecfd0af671e1c");
+        consensus.defaultAssumeValid = uint256S("0x000000000000003d09e8f7a592b08364a911049ae87b131361dab410a65a09b3");
 
         // WojakCoin message start (magic bytes)
         pchMessageStart[0] = 0x6f;
@@ -140,6 +140,11 @@ public:
                 { 0, uint256S("0x000000004536a4f8fa9d88f0001ca9f9825f8d9fd3ba6383a2f030c0427bf085") },
                 { 500, uint256S("0x000000000000000e9e48539d842e3bc080a8e9821335665883957cb47903a87f") },
                 { 600, uint256S("0x0000000000000010394cccce3cfd3379c10a2b27a360c52890cbbd02f1a27110") },
+                { 100000, uint256S("0x0000000000000027a13109a1701440b5701a8ca12740ed005b91841b4394d995") },
+                { 180000, uint256S("0x0000000000000026ac4d12936bd0277b1cb54bd3d455e0f10cf6c33e4f7dfdd1") },
+                { 210000, uint256S("0x000000000000000a23c431f3b50c48791ae70589bff9dae47591da24adbe5964") },
+                { 250000, uint256S("0x0000000000000036eb4cb826b48ee3c2fc2b6febf38289f6220498c6fb6f203f") },
+                { 268000, uint256S("0x000000000000003d09e8f7a592b08364a911049ae87b131361dab410a65a09b3") },
             }
         };
 
