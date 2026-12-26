@@ -7,6 +7,8 @@
 #define BITCOIN_SCRIPT_SIGN_H
 
 #include <coins.h>
+#include <crypto/falcon512.h>
+#include <script/standard.h>
 #include <hash.h>
 #include <pubkey.h>
 #include <script/interpreter.h>
@@ -31,6 +33,7 @@ public:
 
     /** Create a singular (non-script) signature. */
     virtual bool CreateSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const CKeyID& keyid, const CScript& scriptCode, SigVersion sigversion) const =0;
+    virtual bool CreateFalconSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const WitnessV2Falcon512& keyhash, CFalconPubKey& pubkey_out) const =0;
 };
 
 /** A signature creator for transactions. */
@@ -39,12 +42,15 @@ class MutableTransactionSignatureCreator : public BaseSignatureCreator {
     unsigned int nIn;
     int nHashType;
     CAmount amount;
+    const PrecomputedTransactionData* m_txdata;
     const MutableTransactionSignatureChecker checker;
 
 public:
     MutableTransactionSignatureCreator(const CMutableTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, int nHashTypeIn = SIGHASH_ALL);
+    MutableTransactionSignatureCreator(const CMutableTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData* txdataIn, int nHashTypeIn = SIGHASH_ALL);
     const BaseSignatureChecker& Checker() const override { return checker; }
     bool CreateSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const CKeyID& keyid, const CScript& scriptCode, SigVersion sigversion) const override;
+    bool CreateFalconSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const WitnessV2Falcon512& keyhash, CFalconPubKey& pubkey_out) const override;
 };
 
 /** A signature creator that just produces 71-byte empty signatures. */

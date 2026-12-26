@@ -7,6 +7,7 @@
 #define BITCOIN_WALLET_WALLETDB_H
 
 #include <amount.h>
+#include <crypto/falcon512.h>
 #include <script/sign.h>
 #include <wallet/bdb.h>
 #include <wallet/db.h>
@@ -57,10 +58,12 @@ extern const std::string ACTIVEEXTERNALSPK;
 extern const std::string ACTIVEINTERNALSPK;
 extern const std::string BESTBLOCK;
 extern const std::string BESTBLOCK_NOMERKLE;
+extern const std::string CRYPTED_FALCON_KEY;
 extern const std::string CRYPTED_KEY;
 extern const std::string CSCRIPT;
 extern const std::string DEFAULTKEY;
 extern const std::string DESTDATA;
+extern const std::string FALCON_KEY;
 extern const std::string FLAGS;
 extern const std::string HDCHAIN;
 extern const std::string KEY;
@@ -224,6 +227,8 @@ public:
     bool WriteKeyMetadata(const CKeyMetadata& meta, const CPubKey& pubkey, const bool overwrite);
     bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata &keyMeta);
     bool WriteCryptedKey(const CPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret, const CKeyMetadata &keyMeta);
+    bool WriteFalconKey(const CFalconPubKey& vchPubKey, const std::vector<unsigned char>& vchPrivKey);
+    bool WriteCryptedFalconKey(const CFalconPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret);
     bool WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey);
 
     bool WriteCScript(const uint160& hash, const CScript& redeemScript);

@@ -29,10 +29,12 @@ const std::string ACTIVEEXTERNALSPK{"activeexternalspk"};
 const std::string ACTIVEINTERNALSPK{"activeinternalspk"};
 const std::string BESTBLOCK_NOMERKLE{"bestblock_nomerkle"};
 const std::string BESTBLOCK{"bestblock"};
+const std::string CRYPTED_FALCON_KEY{"falconckey"};
 const std::string CRYPTED_KEY{"ckey"};
 const std::string CSCRIPT{"cscript"};
 const std::string DEFAULTKEY{"defaultkey"};
 const std::string DESTDATA{"destdata"};
+const std::string FALCON_KEY{"falconkey"};
 const std::string FLAGS{"flags"};
 const std::string HDCHAIN{"hdchain"};
 const std::string KEYMETA{"keymeta"};
@@ -134,6 +136,27 @@ bool WalletBatch::WriteCryptedKey(const CPubKey& vchPubKey,
         }
     }
     EraseIC(std::make_pair(DBKeys::KEY, vchPubKey));
+    return true;
+}
+
+bool WalletBatch::WriteFalconKey(const CFalconPubKey& vchPubKey, const std::vector<unsigned char>& vchPrivKey)
+{
+    std::vector<unsigned char> vchKey;
+    vchKey.reserve(vchPubKey.size() + vchPrivKey.size());
+    vchKey.insert(vchKey.end(), vchPubKey.begin(), vchPubKey.end());
+    vchKey.insert(vchKey.end(), vchPrivKey.begin(), vchPrivKey.end());
+
+    return WriteIC(std::make_pair(DBKeys::FALCON_KEY, vchPubKey), std::make_pair(vchPrivKey, Hash(vchKey)), false);
+}
+
+bool WalletBatch::WriteCryptedFalconKey(const CFalconPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret)
+{
+    uint256 checksum = Hash(vchCryptedSecret);
+    const auto key = std::make_pair(DBKeys::CRYPTED_FALCON_KEY, vchPubKey);
+    if (!WriteIC(key, std::make_pair(vchCryptedSecret, checksum), false)) {
+        return false;
+    }
+    EraseIC(std::make_pair(DBKeys::FALCON_KEY, vchPubKey));
     return true;
 }
 
@@ -337,6 +360,53 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             ssValue >> fYes;
             if (fYes == '1') {
                 pwallet->GetOrCreateLegacyScriptPubKeyMan()->LoadWatchOnly(script);
+            }
+        } else if (strType == DBKeys::FALCON_KEY) {
+            CFalconPubKey vchPubKey;
+            ssKey >> vchPubKey;
+            if (!vchPubKey.IsValid()) {
+                strErr = "Error reading wallet database: CFalconPubKey corrupt";
+                return false;
+            }
+            std::vector<unsigned char> vchPrivKey;
+            uint256 hash;
+            ssValue >> vchPrivKey >> hash;
+            std::vector<unsigned char> vchKey;
+            vchKey.reserve(vchPubKey.size() + vchPrivKey.size());
+            vchKey.insert(vchKey.end(), vchPubKey.begin(), vchPubKey.end());
+            vchKey.insert(vchKey.end(), vchPrivKey.begin(), vchPrivKey.end());
+            if (Hash(vchKey) != hash) {
+                strErr = "Error reading wallet database: CFalconKey checksum mismatch";
+                return false;
+            }
+            CFalconKey key;
+            if (!key.Set(vchPrivKey) || key.GetPubKey() != vchPubKey) {
+                strErr = "Error reading wallet database: CFalconKey corrupt";
+                return false;
+            }
+            wss.nKeys++;
+            if (!pwallet->GetOrCreateLegacyScriptPubKeyMan()->LoadFalconKey(key, vchPubKey)) {
+                strErr = "Error reading wallet database: LoadFalconKey failed";
+                return false;
+            }
+        } else if (strType == DBKeys::CRYPTED_FALCON_KEY) {
+            CFalconPubKey vchPubKey;
+            ssKey >> vchPubKey;
+            if (!vchPubKey.IsValid()) {
+                strErr = "Error reading wallet database: CFalconPubKey corrupt";
+                return false;
+            }
+            std::vector<unsigned char> vchCryptedSecret;
+            uint256 checksum;
+            ssValue >> vchCryptedSecret >> checksum;
+            if (Hash(vchCryptedSecret) != checksum) {
+                strErr = "Error reading wallet database: Crypted CFalconKey checksum mismatch";
+                return false;
+            }
+            wss.nCKeys++;
+            if (!pwallet->GetOrCreateLegacyScriptPubKeyMan()->LoadCryptedFalconKey(vchPubKey, vchCryptedSecret)) {
+                strErr = "Error reading wallet database: LoadCryptedFalconKey failed";
+                return false;
             }
         } else if (strType == DBKeys::KEY) {
             CPubKey vchPubKey;
@@ -687,7 +757,8 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, st
 bool WalletBatch::IsKeyType(const std::string& strType)
 {
     return (strType == DBKeys::KEY ||
-            strType == DBKeys::MASTER_KEY || strType == DBKeys::CRYPTED_KEY);
+            strType == DBKeys::MASTER_KEY || strType == DBKeys::CRYPTED_KEY ||
+            strType == DBKeys::FALCON_KEY || strType == DBKeys::CRYPTED_FALCON_KEY);
 }
 
 DBErrors WalletBatch::LoadWallet(CWallet* pwallet)

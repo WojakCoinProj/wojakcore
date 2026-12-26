@@ -155,7 +155,7 @@ bool IsStandardTx(const CTransaction& tx, bool permit_bare_multisig, const CFeeR
  *
  * Note that only the non-witness portion of the transaction is checked here.
  */
-bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs, bool taproot_active)
+bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs, bool taproot_active, bool falcon512_active)
 {
     if (tx.IsCoinBase())
         return true; // Coinbases don't use vin normally
@@ -186,6 +186,9 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs,
         } else if (whichType == TxoutType::WITNESS_V1_TAPROOT) {
             // Don't allow Taproot spends unless Taproot is active.
             if (!taproot_active) return false;
+        } else if (whichType == TxoutType::WITNESS_V2_FALCON512) {
+            // Don't allow Witness v2 Falcon-512 spends unless Falcon-512 is active.
+            if (!falcon512_active) return false;
         }
     }
 
@@ -241,6 +244,15 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
                 if (tx.vin[i].scriptWitness.stack[j].size() > MAX_STANDARD_P2WSH_STACK_ITEM_SIZE)
                     return false;
             }
+        }
+
+        // Check policy limits for Witness v2 Falcon-512 spends:
+        // Exactly 2 stack items: [sig || hashtype, 897-byte pubkey]
+        if (witnessversion == 2 && witnessprogram.size() == WITNESS_V2_FALCON512_SIZE && !p2sh) {
+            const auto& stack = tx.vin[i].scriptWitness.stack;
+            if (stack.size() != 2) return false;
+            if (stack[0].size() < FALCON512_MIN_SIG_SIZE + 1 || stack[0].size() > FALCON512_MAX_SIG_SIZE + 1) return false;
+            if (stack[1].size() != FALCON512_PUBKEY_SIZE) return false;
         }
 
         // Check policy limits for Taproot spends:

@@ -570,7 +570,8 @@ public:
             case 2 /* ScriptHash */: return OutputType::LEGACY;
             case 3 /* WitnessV0ScriptHash */:
             case 4 /* WitnessV0KeyHash */:
-            case 5 /* WitnessUnknown */: return OutputType::BECH32;
+            case 5 /* WitnessV2Falcon512 */: return OutputType::FALCON512;
+            case 6 /* WitnessUnknown */: return OutputType::BECH32;
             case 0 /* CNoDestination */:
             default: return nullopt;
         }
@@ -598,7 +599,8 @@ public:
             case 2 /* ScriptHash */: return OutputType::LEGACY;
             case 3 /* WitnessV0ScriptHash */:
             case 4 /* WitnessV0KeyHash */:
-            case 5 /* WitnessUnknown */: return OutputType::BECH32;
+            case 5 /* WitnessV2Falcon512 */: return OutputType::FALCON512;
+            case 6 /* WitnessUnknown */: return OutputType::BECH32;
             case 0 /* CNoDestination */:
             default: return nullopt;
         }

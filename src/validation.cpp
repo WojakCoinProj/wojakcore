@@ -692,7 +692,8 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // Check for non-standard pay-to-script-hash in inputs
     const auto& params = args.m_chainparams.GetConsensus();
     auto taproot_state = VersionBitsState(::ChainActive().Tip(), params, Consensus::DEPLOYMENT_TAPROOT, versionbitscache);
-    if (fRequireStandard && !AreInputsStandard(tx, m_view, taproot_state == ThresholdState::ACTIVE)) {
+    const bool falcon512_active = IsWitnessEnabled(::ChainActive().Tip(), params) && (::ChainActive().Height() + 1 >= params.nFalcon512Height);
+    if (fRequireStandard && !AreInputsStandard(tx, m_view, taproot_state == ThresholdState::ACTIVE, falcon512_active)) {
         return state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD, "bad-txns-nonstandard-inputs");
     }
 
@@ -1924,6 +1925,11 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consens
     // Start enforcing BIP147 NULLDUMMY (activated simultaneously with segwit)
     if (IsWitnessEnabled(pindex->pprev, consensusparams)) {
         flags |= SCRIPT_VERIFY_NULLDUMMY;
+    }
+
+    // Start enforcing Witness v2 Falcon-512 post-quantum signatures (requires SegWit)
+    if (IsWitnessEnabled(pindex->pprev, consensusparams) && pindex->nHeight >= consensusparams.nFalcon512Height) {
+        flags |= SCRIPT_VERIFY_FALCON512;
     }
 
     return flags;

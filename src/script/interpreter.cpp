@@ -7,6 +7,7 @@
 
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
+#include <crypto/falcon512.h>
 #include <crypto/sha256.h>
 #include <pubkey.h>
 #include <script/script.h>
@@ -422,7 +423,8 @@ static bool EvalChecksig(const valtype& sig, const valtype& pubkey, CScript::con
     case SigVersion::TAPSCRIPT:
         return EvalChecksigTapscript(sig, pubkey, execdata, flags, checker, sigversion, serror, success);
     case SigVersion::TAPROOT:
-        // Key path spending in Taproot has no script, so this is unreachable.
+    case SigVersion::FALCON512:
+        // Key path spending in Taproot and Witness v2 Falcon-512 has no script, so this is unreachable.
         break;
     }
     assert(false);
@@ -1434,20 +1436,14 @@ void PrecomputedTransactionData::Init(const T& txTo, std::vector<CTxOut>&& spent
     bool uses_bip143_segwit = false;
     bool uses_bip341_taproot = false;
     for (size_t inpos = 0; inpos < txTo.vin.size(); ++inpos) {
-        if (!txTo.vin[inpos].scriptWitness.IsNull()) {
-            if (m_spent_outputs_ready && m_spent_outputs[inpos].scriptPubKey.size() == 2 + WITNESS_V1_TAPROOT_SIZE &&
-                m_spent_outputs[inpos].scriptPubKey[0] == OP_1) {
-                // Treat every witness-bearing spend with 34-byte scriptPubKey that starts with OP_1 as a Taproot
-                // spend. This only works if spent_outputs was provided as well, but if it wasn't, actual validation
-                // will fail anyway. Note that this branch may trigger for scriptPubKeys that aren't actually segwit
-                // but in that case validation will fail as SCRIPT_ERR_WITNESS_UNEXPECTED anyway.
-                uses_bip341_taproot = true;
-            } else {
-                // Treat every spend that's not known to native witness v1 as a Witness v0 spend. This branch may
-                // also be taken for unknown witness versions, but it is harmless, and being precise would require
-                // P2SH evaluation to find the redeemScript.
-                uses_bip143_segwit = true;
-            }
+        const bool is_v1_or_v2 = m_spent_outputs_ready &&
+            ((m_spent_outputs[inpos].scriptPubKey.size() == 2 + WITNESS_V1_TAPROOT_SIZE && m_spent_outputs[inpos].scriptPubKey[0] == OP_1) ||
+             (m_spent_outputs[inpos].scriptPubKey.size() == 2 + WITNESS_V2_FALCON512_SIZE && m_spent_outputs[inpos].scriptPubKey[0] == OP_2));
+        if (is_v1_or_v2) {
+            uses_bip341_taproot = true;
+        } else if (!txTo.vin[inpos].scriptWitness.IsNull()) {
+            // Treat every spend that's not known to native witness v1/v2 as a Witness v0 spend.
+            uses_bip143_segwit = true;
         }
         if (uses_bip341_taproot && uses_bip143_segwit) break; // No need to scan further if we already need all.
     }
@@ -1487,6 +1483,62 @@ static const CHashWriter HASHER_TAPSIGHASH = TaggedHash("TapSighash");
 static const CHashWriter HASHER_TAPLEAF = TaggedHash("TapLeaf");
 static const CHashWriter HASHER_TAPBRANCH = TaggedHash("TapBranch");
 static const CHashWriter HASHER_TAPTWEAK = TaggedHash("TapTweak");
+static const CHashWriter HASHER_FALCON512_SIGHASH = TaggedHash("WojakCoin/Falcon512Sighash");
+
+template <class T>
+bool SignatureHashFalcon512(uint256& hash_out, const T& tx_to, uint32_t in_pos, uint8_t hash_type, const PrecomputedTransactionData& cache)
+{
+    if (in_pos >= tx_to.vin.size()) return false;
+    if (!(cache.m_bip341_taproot_ready && cache.m_spent_outputs_ready)) return false;
+
+    // Valid sighash types: SIGHASH_DEFAULT (0x00), SIGHASH_ALL (0x01), SIGHASH_NONE (0x02),
+    // SIGHASH_SINGLE (0x03), and those 1..3 combined with SIGHASH_ANYONECANPAY (0x81..0x83).
+    if (!(hash_type <= 0x03 || (hash_type >= 0x81 && hash_type <= 0x83))) return false;
+
+    const uint8_t output_type = (hash_type == SIGHASH_DEFAULT) ? SIGHASH_ALL : (hash_type & SIGHASH_OUTPUT_MASK);
+    const uint8_t input_type = hash_type & SIGHASH_INPUT_MASK;
+
+    CHashWriter ss = HASHER_FALCON512_SIGHASH;
+
+    static constexpr uint8_t EPOCH = 0;
+    ss << EPOCH;
+    ss << hash_type;
+
+    ss << tx_to.nVersion;
+    ss << tx_to.nLockTime;
+    if (input_type != SIGHASH_ANYONECANPAY) {
+        ss << cache.m_prevouts_single_hash;
+        ss << cache.m_spent_amounts_single_hash;
+        ss << cache.m_spent_scripts_single_hash;
+        ss << cache.m_sequences_single_hash;
+    }
+    if (output_type == SIGHASH_ALL) {
+        ss << cache.m_outputs_single_hash;
+    }
+
+    static constexpr uint8_t SPEND_TYPE_FALCON512 = 0;
+    ss << SPEND_TYPE_FALCON512;
+    if (input_type == SIGHASH_ANYONECANPAY) {
+        ss << tx_to.vin[in_pos].prevout;
+        ss << cache.m_spent_outputs[in_pos];
+        ss << tx_to.vin[in_pos].nSequence;
+    } else {
+        ss << in_pos;
+    }
+
+    if (output_type == SIGHASH_SINGLE) {
+        if (in_pos >= tx_to.vout.size()) return false;
+        CHashWriter sha_single_output(SER_GETHASH, 0);
+        sha_single_output << tx_to.vout[in_pos];
+        ss << sha_single_output.GetSHA256();
+    }
+
+    hash_out = ss.GetSHA256();
+    return true;
+}
+
+template bool SignatureHashFalcon512(uint256& hash_out, const CTransaction& tx_to, uint32_t in_pos, uint8_t hash_type, const PrecomputedTransactionData& cache);
+template bool SignatureHashFalcon512(uint256& hash_out, const CMutableTransaction& tx_to, uint32_t in_pos, uint8_t hash_type, const PrecomputedTransactionData& cache);
 
 template<typename T>
 bool SignatureHashSchnorr(uint256& hash_out, const ScriptExecutionData& execdata, const T& tx_to, uint32_t in_pos, uint8_t hash_type, SigVersion sigversion, const PrecomputedTransactionData& cache)
@@ -1654,6 +1706,12 @@ bool GenericTransactionSignatureChecker<T>::VerifySchnorrSignature(Span<const un
 }
 
 template <class T>
+bool GenericTransactionSignatureChecker<T>::VerifyFalcon512Signature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    return Falcon512Verify(sig, Span<const unsigned char>(sighash.begin(), sighash.size()), pubkey);
+}
+
+template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckECDSASignature(const std::vector<unsigned char>& vchSigIn, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const
 {
     CPubKey pubkey(vchPubKey);
@@ -1700,6 +1758,30 @@ bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(Span<const uns
         return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
     }
     if (!VerifySchnorrSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_SCHNORR_SIG);
+    return true;
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckFalcon512Signature(Span<const unsigned char> sig, Span<const unsigned char> pubkey_in, SigVersion sigversion, ScriptError* serror) const
+{
+    assert(sigversion == SigVersion::FALCON512);
+    if (pubkey_in.size() != FALCON512_PUBKEY_SIZE || !Falcon512ValidatePubKey(pubkey_in)) {
+        return set_error(serror, SCRIPT_ERR_FALCON512_PUBKEY);
+    }
+    if (sig.size() < FALCON512_MIN_SIG_SIZE + 1 || sig.size() > FALCON512_MAX_SIG_SIZE + 1) {
+        return set_error(serror, SCRIPT_ERR_FALCON512_SIG_SIZE);
+    }
+    const uint8_t hashtype = SpanPopBack(sig);
+    if (!this->txdata) {
+        return set_error(serror, SCRIPT_ERR_FALCON512_SIG_HASHTYPE);
+    }
+    uint256 sighash;
+    if (!SignatureHashFalcon512(sighash, *txTo, nIn, hashtype, *this->txdata)) {
+        return set_error(serror, SCRIPT_ERR_FALCON512_SIG_HASHTYPE);
+    }
+    if (!VerifyFalcon512Signature(sig, pubkey_in, sighash)) {
+        return set_error(serror, SCRIPT_ERR_FALCON512_SIG);
+    }
     return true;
 }
 
@@ -1924,6 +2006,30 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             }
             return set_success(serror);
         }
+    } else if (witversion == 2 && program.size() == WITNESS_V2_FALCON512_SIZE && !is_p2sh) {
+        // Witness v2 Falcon-512: 32-byte non-P2SH witness v2 program (SHA256(897-byte Falcon-512 pubkey))
+        if (!(flags & SCRIPT_VERIFY_FALCON512)) {
+            if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
+                return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
+            }
+            return set_success(serror);
+        }
+        if (stack.size() == 0) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY);
+        if (stack.size() != 2) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        const valtype& sig = stack[0];
+        const valtype& pubkey = stack[1];
+        if (pubkey.size() != FALCON512_PUBKEY_SIZE || !Falcon512ValidatePubKey(pubkey)) {
+            return set_error(serror, SCRIPT_ERR_FALCON512_PUBKEY);
+        }
+        uint256 pubkey_hash;
+        CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(pubkey_hash.begin());
+        if (memcmp(pubkey_hash.begin(), program.data(), WITNESS_V2_FALCON512_SIZE) != 0) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+        if (!checker.CheckFalcon512Signature(sig, pubkey, SigVersion::FALCON512, serror)) {
+            return false; // serror is set
+        }
+        return set_success(serror);
     } else {
         if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
             return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
@@ -2065,6 +2171,10 @@ size_t static WitnessSigOps(int witversion, const std::vector<unsigned char>& wi
             CScript subscript(witness.stack.back().begin(), witness.stack.back().end());
             return subscript.GetSigOpCount(true);
         }
+    }
+
+    if (witversion == 2 && witprogram.size() == WITNESS_V2_FALCON512_SIZE) {
+        return 1;
     }
 
     // Future flags may be implemented here.

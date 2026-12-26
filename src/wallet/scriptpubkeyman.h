@@ -267,6 +267,8 @@ private:
     using CryptedKeyMap = std::map<CKeyID, std::pair<CPubKey, std::vector<unsigned char>>>;
 
     CryptedKeyMap mapCryptedKeys GUARDED_BY(cs_KeyStore);
+    using CryptedFalconKeyMap = std::map<WitnessV2Falcon512, std::pair<CFalconPubKey, std::vector<unsigned char>>>;
+    CryptedFalconKeyMap mapCryptedFalconKeys GUARDED_BY(cs_KeyStore);
     WatchOnlySet setWatchOnly GUARDED_BY(cs_KeyStore);
     WatchKeyMap mapWatchKeys GUARDED_BY(cs_KeyStore);
 
@@ -446,6 +448,13 @@ public:
     bool HaveKey(const CKeyID &address) const override;
     bool GetKey(const CKeyID &address, CKey& keyOut) const override;
     bool GetPubKey(const CKeyID &address, CPubKey& vchPubKeyOut) const override;
+    bool HaveFalconKey(const WitnessV2Falcon512& id) const override;
+    bool GetFalconKey(const WitnessV2Falcon512& id, CFalconKey& keyOut) const override;
+    bool GetFalconPubKey(const WitnessV2Falcon512& id, CFalconPubKey& pubkeyOut) const override;
+    bool AddFalconKeyPubKey(const CFalconKey& key, const CFalconPubKey& pubkey) override;
+    bool AddCryptedFalconKey(const CFalconPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret);
+    bool LoadFalconKey(const CFalconKey& key, const CFalconPubKey& pubkey);
+    bool LoadCryptedFalconKey(const CFalconPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret);
     bool AddCScript(const CScript& redeemScript) override;
     bool GetKeyOrigin(const CKeyID& keyid, KeyOriginInfo& info) const override;
 
@@ -508,6 +517,7 @@ public:
     bool GetCScript(const CScriptID &scriptid, CScript& script) const override { return m_spk_man.GetCScript(scriptid, script); }
     bool HaveCScript(const CScriptID &scriptid) const override { return m_spk_man.HaveCScript(scriptid); }
     bool GetPubKey(const CKeyID &address, CPubKey& pubkey) const override { return m_spk_man.GetPubKey(address, pubkey); }
+    bool GetFalconPubKey(const WitnessV2Falcon512& id, CFalconPubKey& pubkey) const override { return m_spk_man.GetFalconPubKey(id, pubkey); }
     bool GetKey(const CKeyID &address, CKey& key) const override { return false; }
     bool HaveKey(const CKeyID &address) const override { return false; }
     bool GetKeyOrigin(const CKeyID& keyid, KeyOriginInfo& info) const override { return m_spk_man.GetKeyOrigin(keyid, info); }

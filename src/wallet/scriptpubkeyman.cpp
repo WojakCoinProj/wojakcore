@@ -20,6 +20,25 @@ bool LegacyScriptPubKeyMan::GetNewDestination(const OutputType type, CTxDestinat
     LOCK(cs_KeyStore);
     error.clear();
 
+    if (type == OutputType::FALCON512) {
+        if (m_storage.IsLocked()) {
+            error = _("Error: Please enter the wallet passphrase with walletpassphrase first.").translated;
+            return false;
+        }
+        CFalconKey key;
+        if (!key.MakeNewKey()) {
+            error = _("Error: Failed to generate Falcon-512 key").translated;
+            return false;
+        }
+        CFalconPubKey pubkey = key.GetPubKey();
+        if (!pubkey.IsValid() || !AddFalconKeyPubKey(key, pubkey)) {
+            error = _("Error: Failed to store Falcon-512 key in wallet").translated;
+            return false;
+        }
+        dest = WitnessV2Falcon512(pubkey);
+        return true;
+    }
+
     // Generate a new key that is added to wallet
     CPubKey new_key;
     if (!GetKeyFromPool(new_key, type)) {
@@ -98,6 +117,18 @@ IsMineResult IsMineInner(const LegacyScriptPubKeyMan& keystore, const CScript& s
     case TxoutType::WITNESS_UNKNOWN:
     case TxoutType::WITNESS_V1_TAPROOT:
         break;
+    case TxoutType::WITNESS_V2_FALCON512:
+    {
+        if (sigversion != IsMineSigVersion::TOP) {
+            return IsMineResult::INVALID;
+        }
+        WitnessV2Falcon512 keyhash;
+        std::copy(vSolutions[0].begin(), vSolutions[0].end(), keyhash.begin());
+        if (keystore.HaveFalconKey(keyhash)) {
+            ret = std::max(ret, IsMineResult::SPENDABLE);
+        }
+        break;
+    }
     case TxoutType::PUBKEY:
         keyID = CPubKey(vSolutions[0]).GetID();
         if (!PermitsUncompressed(sigversion) && vSolutions[0].size() != 33) {
@@ -281,6 +312,24 @@ bool LegacyScriptPubKeyMan::Encrypt(const CKeyingMaterial& master_key, WalletBat
             return false;
         }
     }
+    FalconKeyMap falcon_keys_to_encrypt;
+    falcon_keys_to_encrypt.swap(mapFalconKeys);
+    mapFalconPubKeys.clear();
+    for (const auto& mKey : falcon_keys_to_encrypt) {
+        const CFalconKey& key = mKey.second;
+        CFalconPubKey vchPubKey = key.GetPubKey();
+        CKeyingMaterial vchSecret(key.begin(), key.end());
+        std::vector<unsigned char> vchCryptedSecret;
+        if (!EncryptSecret(master_key, vchSecret, vchPubKey.GetHash(), vchCryptedSecret)) {
+            encrypted_batch = nullptr;
+            return false;
+        }
+        if (!AddCryptedFalconKey(vchPubKey, vchCryptedSecret)) {
+            encrypted_batch = nullptr;
+            return false;
+        }
+    }
+
     encrypted_batch = nullptr;
     return true;
 }
@@ -288,6 +337,11 @@ bool LegacyScriptPubKeyMan::Encrypt(const CKeyingMaterial& master_key, WalletBat
 bool LegacyScriptPubKeyMan::GetReservedDestination(const OutputType type, bool internal, CTxDestination& address, int64_t& index, CKeyPool& keypool)
 {
     LOCK(cs_KeyStore);
+    if (type == OutputType::FALCON512) {
+        std::string err;
+        index = -1;
+        return GetNewDestination(OutputType::FALCON512, address, err);
+    }
     if (!CanGetAddresses(internal)) {
         return false;
     }
@@ -995,6 +1049,105 @@ bool LegacyScriptPubKeyMan::GetWatchPubKey(const CKeyID &address, CPubKey &pubke
         return true;
     }
     return false;
+}
+
+bool LegacyScriptPubKeyMan::HaveFalconKey(const WitnessV2Falcon512& id) const
+{
+    LOCK(cs_KeyStore);
+    if (!m_storage.HasEncryptionKeys()) {
+        return FillableSigningProvider::HaveFalconKey(id);
+    }
+    return mapCryptedFalconKeys.count(id) > 0;
+}
+
+bool LegacyScriptPubKeyMan::GetFalconPubKey(const WitnessV2Falcon512& id, CFalconPubKey& pubkeyOut) const
+{
+    LOCK(cs_KeyStore);
+    if (!m_storage.HasEncryptionKeys()) {
+        return FillableSigningProvider::GetFalconPubKey(id, pubkeyOut);
+    }
+    auto mi = mapCryptedFalconKeys.find(id);
+    if (mi != mapCryptedFalconKeys.end()) {
+        pubkeyOut = mi->second.first;
+        return true;
+    }
+    return false;
+}
+
+bool LegacyScriptPubKeyMan::GetFalconKey(const WitnessV2Falcon512& id, CFalconKey& keyOut) const
+{
+    LOCK(cs_KeyStore);
+    if (!m_storage.HasEncryptionKeys()) {
+        return FillableSigningProvider::GetFalconKey(id, keyOut);
+    }
+    if (m_storage.IsLocked()) {
+        return false;
+    }
+    auto mi = mapCryptedFalconKeys.find(id);
+    if (mi != mapCryptedFalconKeys.end()) {
+        const CFalconPubKey& pubkey = mi->second.first;
+        const std::vector<unsigned char>& crypted = mi->second.second;
+        CKeyingMaterial vchSecret;
+        if (!DecryptSecret(m_storage.GetEncryptionKey(), crypted, pubkey.GetHash(), vchSecret)) {
+            return false;
+        }
+        if (!keyOut.Set(vchSecret) || keyOut.GetPubKey() != pubkey) {
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool LegacyScriptPubKeyMan::LoadFalconKey(const CFalconKey& key, const CFalconPubKey& pubkey)
+{
+    return FillableSigningProvider::AddFalconKeyPubKey(key, pubkey);
+}
+
+bool LegacyScriptPubKeyMan::LoadCryptedFalconKey(const CFalconPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret)
+{
+    if (!vchPubKey.IsValid()) return false;
+    LOCK(cs_KeyStore);
+    mapCryptedFalconKeys[WitnessV2Falcon512(vchPubKey)] = std::make_pair(vchPubKey, vchCryptedSecret);
+    return true;
+}
+
+bool LegacyScriptPubKeyMan::AddCryptedFalconKey(const CFalconPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret)
+{
+    if (!vchPubKey.IsValid()) return false;
+    LOCK(cs_KeyStore);
+    mapCryptedFalconKeys[WitnessV2Falcon512(vchPubKey)] = std::make_pair(vchPubKey, vchCryptedSecret);
+    if (encrypted_batch) {
+        if (!encrypted_batch->WriteCryptedFalconKey(vchPubKey, vchCryptedSecret)) return false;
+    } else {
+        WalletBatch batch(m_storage.GetDatabase());
+        if (!batch.WriteCryptedFalconKey(vchPubKey, vchCryptedSecret)) return false;
+        m_storage.UnsetBlankWalletFlag(batch);
+    }
+    return true;
+}
+
+bool LegacyScriptPubKeyMan::AddFalconKeyPubKey(const CFalconKey& key, const CFalconPubKey& pubkey)
+{
+    if (!key.IsValid() || !pubkey.IsValid()) return false;
+    LOCK(cs_KeyStore);
+    if (m_storage.HasEncryptionKeys()) {
+        if (m_storage.IsLocked()) return false;
+        CKeyingMaterial vchSecret(key.begin(), key.end());
+        std::vector<unsigned char> vchCryptedSecret;
+        if (!EncryptSecret(m_storage.GetEncryptionKey(), vchSecret, pubkey.GetHash(), vchCryptedSecret)) {
+            return false;
+        }
+        return AddCryptedFalconKey(pubkey, vchCryptedSecret);
+    }
+    if (!FillableSigningProvider::AddFalconKeyPubKey(key, pubkey)) return false;
+    WalletBatch batch(m_storage.GetDatabase());
+    std::vector<unsigned char> vchPrivKey(key.begin(), key.end());
+    bool ok = batch.WriteFalconKey(pubkey, vchPrivKey);
+    memory_cleanse(vchPrivKey.data(), vchPrivKey.size());
+    if (!ok) return false;
+    m_storage.UnsetBlankWalletFlag(batch);
+    return true;
 }
 
 bool LegacyScriptPubKeyMan::GetPubKey(const CKeyID &address, CPubKey& vchPubKeyOut) const
@@ -1904,6 +2057,10 @@ bool DescriptorScriptPubKeyMan::SetupDescriptorGeneration(const CExtKey& master_
     case OutputType::BECH32: {
         desc_prefix = "wpkh(" + xpub + "/84'";
         break;
+    }
+    case OutputType::FALCON512: {
+        // Falcon-512 keys are managed via LegacyScriptPubKeyMan, not BIP32 descriptors
+        return false;
     }
     } // no default case, so the compiler can warn about missing cases
     assert(!desc_prefix.empty());

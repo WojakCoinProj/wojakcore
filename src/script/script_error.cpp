@@ -111,6 +111,14 @@ std::string ScriptErrorString(const ScriptError serror)
             return "OP_CHECKMULTISIG(VERIFY) is not available in tapscript";
         case SCRIPT_ERR_TAPSCRIPT_MINIMALIF:
             return "OP_IF/NOTIF argument must be minimal in tapscript";
+        case SCRIPT_ERR_FALCON512_SIG_SIZE:
+            return "Invalid Falcon-512 signature size";
+        case SCRIPT_ERR_FALCON512_SIG_HASHTYPE:
+            return "Invalid Falcon-512 signature hash type";
+        case SCRIPT_ERR_FALCON512_SIG:
+            return "Invalid Falcon-512 signature";
+        case SCRIPT_ERR_FALCON512_PUBKEY:
+            return "Invalid Falcon-512 public key";
         case SCRIPT_ERR_OP_CODESEPARATOR:
             return "Using OP_CODESEPARATOR in non-witness script";
         case SCRIPT_ERR_SIG_FINDANDDELETE:
