@@ -258,15 +258,83 @@ BOOST_AUTO_TEST_CASE(asert_clamps_to_pow_limit)
     BOOST_CHECK_EQUAL(next.GetCompact(), powLimit.GetCompact());
 }
 
-BOOST_AUTO_TEST_CASE(asert_activation_height_matches_timewarp)
+BOOST_AUTO_TEST_CASE(asert_mainnet_params)
 {
     const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
     const auto& c = chainParams->GetConsensus();
-    BOOST_CHECK_EQUAL(c.nAsertActivationHeight, c.nMaxFutureBlockTimeActivationHeight);
-    BOOST_CHECK_EQUAL(c.nAsertActivationHeight, 190000);
+    BOOST_CHECK(c.nAsertActivationHeight >= c.nMaxFutureBlockTimeActivationHeight);
+    BOOST_CHECK_EQUAL(c.nAsertActivationHeight, 271000);
     BOOST_CHECK_EQUAL(c.nAsertHalfLife, 3 * 60 * 60);
-    BOOST_CHECK_EQUAL(c.nAsertRttStartDelay, 15 * 60 + 2 * 60);
-    BOOST_CHECK_EQUAL(c.nAsertRttHalfLife, 15 * 60);
+    BOOST_CHECK_EQUAL(c.nAsertRttHalfLife, 0);
+}
+
+BOOST_AUTO_TEST_CASE(asert_rtt_disabled_ignores_candidate_time)
+{
+    // Mainnet runs with nAsertRttHalfLife == 0: candidate block nTime must not
+    // alter nBits even during a long stall (prevents bad-diffbits with getblocktemplate).
+    const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    Consensus::Params params = MakeV3Params(chainParams->GetConsensus());
+    params.nAsertRttHalfLife = 0;
+
+    const int N = 20;
+    std::vector<CBlockIndex> blocks(N);
+    const int64_t t0 = 1700000000;
+    const unsigned int nBits = 0x1c0fffff;
+    for (int i = 0; i < N; i++) {
+        blocks[i].pprev = i ? &blocks[i - 1] : nullptr;
+        blocks[i].nHeight = i;
+        blocks[i].nTime = t0 + i * params.nPowTargetSpacing;
+        blocks[i].nBits = nBits;
+        blocks[i].nStatus = BLOCK_VALID_TREE;
+        blocks[i].phashBlock = nullptr;
+    }
+
+    CBlockHeader normalHdr;
+    normalHdr.nTime = blocks[N - 1].nTime + params.nPowTargetSpacing;
+    CBlockHeader stallHdr;
+    stallHdr.nTime = blocks[N - 1].nTime + 2 * 60 * 60; // +2h stall
+
+    unsigned int bitsNull = GetNextWorkRequired(&blocks[N - 1], nullptr, params);
+    unsigned int bitsNormal = GetNextWorkRequired(&blocks[N - 1], &normalHdr, params);
+    unsigned int bitsStall = GetNextWorkRequired(&blocks[N - 1], &stallHdr, params);
+    BOOST_CHECK_EQUAL(bitsNull, bitsNormal);
+    BOOST_CHECK_EQUAL(bitsNormal, bitsStall);
+}
+
+BOOST_AUTO_TEST_CASE(asert_pre_activation_uses_v2)
+{
+    const auto chainParams = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    Consensus::Params params = chainParams->GetConsensus();
+    params.nDifficultyV2ForkHeight = 10;
+    params.nAsertActivationHeight = 40;
+    params.nAsertHalfLife = 3 * 60 * 60;
+    params.nAsertRttHalfLife = 0;
+
+    const int N = 40; // heights 0..39
+    std::vector<CBlockIndex> blocks(N);
+    const int64_t t0 = 1700000000;
+    const unsigned int nBits = 0x1c0fffff;
+    for (int i = 0; i < N; i++) {
+        blocks[i].pprev = i ? &blocks[i - 1] : nullptr;
+        blocks[i].nHeight = i;
+        blocks[i].nTime = t0 + i * params.nPowTargetSpacing;
+        blocks[i].nBits = nBits;
+        blocks[i].nStatus = BLOCK_VALID_TREE;
+        blocks[i].phashBlock = nullptr;
+    }
+
+    CBlockHeader hdr;
+    hdr.nTime = blocks[38].nTime + params.nPowTargetSpacing;
+    // Next height 39 (< 40) must use V2 identically
+    BOOST_CHECK_EQUAL(
+        GetNextWorkRequired(&blocks[38], &hdr, params),
+        GetNextWorkRequiredV2(&blocks[38], &hdr, params));
+
+    // Next height 40 (== 40) must use ASERT anchored at block 39
+    hdr.nTime = blocks[39].nTime + params.nPowTargetSpacing;
+    BOOST_CHECK_EQUAL(
+        GetNextWorkRequired(&blocks[39], &hdr, params),
+        GetNextWorkRequiredASERT(&blocks[39], &hdr, params));
 }
 
 BOOST_AUTO_TEST_CASE(asert_chain_stall_recovers)
