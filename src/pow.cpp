@@ -176,9 +176,17 @@ unsigned int GetNextWorkRequiredASERT(const CBlockIndex* pindexLast, const CBloc
         return powLimit.GetCompact();
     }
 
-    // Anchor = last pre-ASERT block (activation height - 1). Absolute schedule
-    // forever references this block — intermediate RTT nBits do not accumulate error.
-    const int nAnchorHeight = std::max(0, params.nAsertActivationHeight - 1);
+    const int nNextHeight = pindexLast->nHeight + 1;
+    const bool fUseV2 = (params.nAsertV2ActivationHeight > 0 &&
+                         nNextHeight >= params.nAsertV2ActivationHeight);
+    const int nActivationHeight = fUseV2 ? params.nAsertV2ActivationHeight
+                                         : params.nAsertActivationHeight;
+    const int64_t nHalfLife = fUseV2 ? params.nAsertV2HalfLife
+                                     : params.nAsertHalfLife;
+
+    // Anchor = block before the active ASERT epoch (activation height - 1).
+    // Absolute schedule references this fixed anchor — no error accumulation.
+    const int nAnchorHeight = std::max(0, nActivationHeight - 1);
     assert(pindexLast->nHeight >= nAnchorHeight);
 
     const CBlockIndex* pindexAnchor = pindexLast->GetAncestor(nAnchorHeight);
@@ -205,7 +213,7 @@ unsigned int GetNextWorkRequiredASERT(const CBlockIndex* pindexLast, const CBloc
         nTimeDiff,
         nHeightDiff,
         powLimit,
-        params.nAsertHalfLife);
+        nHalfLife);
 
     // --- Layer 2: delayed RTT — only near stall / difflock ---
     // Silent while st ≤ rtt_start (normal mining + full FTL window).
