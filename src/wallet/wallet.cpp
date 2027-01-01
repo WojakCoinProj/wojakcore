@@ -4170,6 +4170,60 @@ bool CWallet::UpgradeWallet(int version, bilingual_str& error)
             return false;
         }
     }
+
+    // Upgrade pre-Falcon descriptor wallets by provisioning missing Falcon-512 descriptors
+    if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) && !IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        const bool need_ext = (m_external_spk_managers.count(OutputType::FALCON512) == 0);
+        const bool need_int = (m_internal_spk_managers.count(OutputType::FALCON512) == 0);
+        if (need_ext || need_int) {
+            if (IsLocked()) {
+                error = _("Error: Wallet is locked, please unlock it first to upgrade to Falcon-512 descriptors.");
+                return false;
+            }
+            // Try to reuse the existing master xprv from an active descriptor SPKM so seed backups remain unified
+            CExtKey master_key;
+            bool have_master = false;
+            for (auto spk_man : GetActiveScriptPubKeyMans()) {
+                auto* desc_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
+                if (!desc_man) continue;
+                std::string desc_str;
+                if (!desc_man->GetDescriptorString(desc_str, /*priv=*/true)) continue;
+                for (const char* prefix : {"xprv", "tprv"}) {
+                    size_t pos = desc_str.find(prefix);
+                    if (pos == std::string::npos) continue;
+                    size_t end = desc_str.find_first_of("/)#", pos);
+                    if (end == std::string::npos) end = desc_str.size();
+                    CExtKey candidate = DecodeExtKey(desc_str.substr(pos, end - pos));
+                    if (candidate.key.IsValid()) {
+                        master_key = candidate;
+                        have_master = true;
+                        break;
+                    }
+                }
+                if (have_master) break;
+            }
+            if (!have_master) {
+                CKey seed_key;
+                seed_key.MakeNewKey(true);
+                master_key.SetSeed(seed_key.begin(), seed_key.size());
+            }
+            for (bool internal : {false, true}) {
+                const auto& spk_map = internal ? m_internal_spk_managers : m_external_spk_managers;
+                if (spk_map.count(OutputType::FALCON512) > 0) continue;
+                auto spk_manager = std::unique_ptr<DescriptorScriptPubKeyMan>(new DescriptorScriptPubKeyMan(*this, internal));
+                if (IsCrypted()) {
+                    if (!spk_manager->CheckDecryptionKey(vMasterKey) && !spk_manager->Encrypt(vMasterKey, nullptr)) {
+                        error = _("Could not encrypt new Falcon-512 descriptors");
+                        return false;
+                    }
+                }
+                spk_manager->SetupDescriptorGeneration(master_key, OutputType::FALCON512);
+                uint256 id = spk_manager->GetID();
+                m_spk_managers[id] = std::move(spk_manager);
+                AddActiveScriptPubKeyMan(id, OutputType::FALCON512, internal);
+            }
+        }
+    }
     return true;
 }
 

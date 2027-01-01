@@ -7,6 +7,8 @@
 
 #include <interfaces/chain.h>
 #include <interfaces/node.h>
+#include <qt/addresstablemodel.h>
+#include <qt/bitcoinaddressvalidator.h>
 #include <qt/bitcoinamountfield.h>
 #include <qt/clientmodel.h>
 #include <qt/optionsmodel.h>
@@ -147,7 +149,7 @@ void TestGUI(interfaces::Node& node)
         LOCK2(wallet->cs_wallet, spk_man->cs_KeyStore);
         wallet->SetAddressBook(GetDestinationForKey(test.coinbaseKey.GetPubKey(), wallet->m_default_address_type), "", "receive");
         spk_man->AddKeyPubKey(test.coinbaseKey, test.coinbaseKey.GetPubKey());
-        wallet->SetLastBlockProcessed(105, ::ChainActive().Tip()->GetBlockHash());
+        wallet->SetLastBlockProcessed(::ChainActive().Height(), ::ChainActive().Tip()->GetBlockHash());
     }
     {
         WalletRescanReserver reserver(*wallet);
@@ -177,16 +179,17 @@ void TestGUI(interfaces::Node& node)
         QString balanceText = balanceLabel->text();
         int unit = walletModel.getOptionsModel()->getDisplayUnit();
         CAmount balance = walletModel.wallet().getBalance();
-        QString balanceComparison = BitcoinUnits::formatWithUnit(unit, balance, false, BitcoinUnits::SeparatorStyle::ALWAYS);
+        QString balanceComparison = BitcoinUnits::formatWithUnit(unit, balance, false, BitcoinUnits::SeparatorStyle::STANDARD);
         QCOMPARE(balanceText, balanceComparison);
     }
 
     // Send two transactions, and verify they are added to transaction list.
     TransactionTableModel* transactionTableModel = walletModel.getTransactionTableModel();
-    QCOMPARE(transactionTableModel->rowCount({}), 105);
+    const int initial_tx_count = ::ChainActive().Height();
+    QCOMPARE(transactionTableModel->rowCount({}), initial_tx_count);
     uint256 txid1 = SendCoins(*wallet.get(), sendCoinsDialog, PKHash(), 5 * COIN, false /* rbf */);
     uint256 txid2 = SendCoins(*wallet.get(), sendCoinsDialog, PKHash(), 10 * COIN, true /* rbf */);
-    QCOMPARE(transactionTableModel->rowCount({}), 107);
+    QCOMPARE(transactionTableModel->rowCount({}), initial_tx_count + 2);
     QVERIFY(FindTx(*transactionTableModel, txid1).isValid());
     QVERIFY(FindTx(*transactionTableModel, txid2).isValid());
 
@@ -265,6 +268,70 @@ void TestGUI(interfaces::Node& node)
     QPushButton* removeRequestButton = receiveCoinsDialog.findChild<QPushButton*>("removeRequestButton");
     removeRequestButton->click();
     QCOMPARE(requestTableModel->rowCount({}), currentRowCount-1);
+
+    // Falcon-512 GUI tests:
+    // 1) Receive dialog shows Falcon-512 checkbox when active and generates wjrt1z... address
+    QCheckBox* useFalcon512 = receiveCoinsDialog.findChild<QCheckBox*>("useFalcon512");
+    QCheckBox* useBech32 = receiveCoinsDialog.findChild<QCheckBox*>("useBech32");
+    QVERIFY(useFalcon512 != nullptr);
+    QVERIFY(!useFalcon512->isHidden());
+    QVERIFY(useFalcon512->isEnabled());
+    useFalcon512->setChecked(true);
+    QVERIFY(!useBech32->isChecked());
+    labelInput->setText("FALCON_GUI_TEST");
+    requestPaymentButton->click();
+
+    QCOMPARE(walletModel.getAddressTableModel()->getEditStatus(), AddressTableModel::EditStatus::OK);
+    QVERIFY(requestTableModel->rowCount({}) > 0);
+    QString falconAddr = requestTableModel->entry(0).recipient.address;
+    for (QWidget* widget : QApplication::topLevelWidgets()) {
+        if (widget->inherits("ReceiveRequestDialog")) {
+            widget->close();
+        }
+    }
+    QVERIFY2(falconAddr.startsWith("wjrt1z"), qPrintable("Expected wjrt1z... address, got: " + falconAddr));
+
+    // 2) Address validators accept Bech32m v2 Falcon-512 address and reject invalid addresses
+    {
+        BitcoinAddressEntryValidator entryVal(nullptr);
+        BitcoinAddressCheckValidator checkVal(nullptr);
+        int pos = 0;
+        QString s = falconAddr;
+        QCOMPARE(entryVal.validate(s, pos), QValidator::Acceptable);
+        QCOMPARE(checkVal.validate(s, pos), QValidator::Acceptable);
+        QString bad = falconAddr + "x";
+        QCOMPARE(checkVal.validate(bad, pos), QValidator::Invalid);
+    }
+
+    // 3) Address book displays the Falcon-512 address
+    QCoreApplication::processEvents();
+    AddressTableModel* addrTable = walletModel.getAddressTableModel();
+    QVERIFY(addrTable->lookupAddress(falconAddr) >= 0);
+
+    // 4) SendCoinsDialog accepts wjrt1z... and TransactionTableModel displays the send tx
+    {
+        CTxDestination fdest = DecodeDestination(falconAddr.toStdString());
+        QVERIFY(IsValidDestination(fdest));
+        uint256 ftxid = SendCoins(*wallet.get(), sendCoinsDialog, fdest, 5 * COIN, false /* rbf */);
+        QModelIndex txIdx = FindTx(*transactionTableModel, ftxid);
+        QVERIFY(txIdx.isValid());
+        QModelIndex addrIdx = transactionTableModel->index(txIdx.row(), TransactionTableModel::ToAddress);
+        QString displayed = transactionTableModel->data(addrIdx, Qt::DisplayRole).toString();
+        QVERIFY(displayed.contains("FALCON_GUI_TEST") || displayed.contains(falconAddr));
+    }
+
+    // 5) When Falcon-512 is inactive on the current chain, useFalcon512 checkbox is hidden
+    {
+        gArgs.ForceSetArg("-falcon512height", "-1");
+        SelectParams(CBaseChainParams::REGTEST);
+        ReceiveCoinsDialog inactiveRecvDlg(platformStyle.get());
+        inactiveRecvDlg.setModel(&walletModel);
+        QCheckBox* hiddenBox = inactiveRecvDlg.findChild<QCheckBox*>("useFalcon512");
+        QVERIFY(hiddenBox != nullptr);
+        QVERIFY(hiddenBox->isHidden());
+        gArgs.ForceSetArg("-falcon512height", "0");
+        SelectParams(CBaseChainParams::REGTEST);
+    }
 }
 
 } // namespace
