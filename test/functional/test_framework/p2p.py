@@ -110,9 +110,9 @@ MESSAGEMAP = {
 }
 
 MAGIC_BYTES = {
-    "mainnet": b"\xf9\xbe\xb4\xd9",   # mainnet
-    "testnet3": b"\x0b\x11\x09\x07",  # testnet3
-    "regtest": b"\xfa\xbf\xb5\xda",   # regtest
+    "mainnet": b"\x6f\x8d\xa5\x79",   # mainnet (WojakCoin)
+    "testnet3": b"\x4d\xaa\x61\xf9",  # testnet3 (WojakCoin)
+    "regtest": b"\xf3\x3b\xaf\x6b",   # regtest (WojakCoin)
     "signet": b"\x0a\x03\xcf\x40",    # signet
 }
 

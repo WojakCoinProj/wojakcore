@@ -7,6 +7,8 @@
 #define BITCOIN_SCRIPT_SIGN_H
 
 #include <coins.h>
+#include <crypto/falcon512.h>
+#include <script/standard.h>
 #include <hash.h>
 #include <pubkey.h>
 #include <script/interpreter.h>
@@ -31,6 +33,7 @@ public:
 
     /** Create a singular (non-script) signature. */
     virtual bool CreateSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const CKeyID& keyid, const CScript& scriptCode, SigVersion sigversion) const =0;
+    virtual bool CreateFalconSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const WitnessV2Falcon512& keyhash, CFalconPubKey& pubkey_out) const =0;
 };
 
 /** A signature creator for transactions. */
@@ -39,12 +42,15 @@ class MutableTransactionSignatureCreator : public BaseSignatureCreator {
     unsigned int nIn;
     int nHashType;
     CAmount amount;
+    const PrecomputedTransactionData* m_txdata;
     const MutableTransactionSignatureChecker checker;
 
 public:
     MutableTransactionSignatureCreator(const CMutableTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, int nHashTypeIn = SIGHASH_ALL);
+    MutableTransactionSignatureCreator(const CMutableTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData* txdataIn, int nHashTypeIn = SIGHASH_ALL);
     const BaseSignatureChecker& Checker() const override { return checker; }
     bool CreateSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const CKeyID& keyid, const CScript& scriptCode, SigVersion sigversion) const override;
+    bool CreateFalconSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const WitnessV2Falcon512& keyhash, CFalconPubKey& pubkey_out) const override;
 };
 
 /** A signature creator that just produces 71-byte empty signatures. */
@@ -66,6 +72,9 @@ struct SignatureData {
     CScriptWitness scriptWitness; ///< The scriptWitness of an input. Contains complete signatures or the traditional partial signatures format. scriptWitness is part of a transaction input per BIP 144.
     std::map<CKeyID, SigPair> signatures; ///< BIP 174 style partial signatures for the input. May contain all signatures necessary for producing a final scriptSig or scriptWitness.
     std::map<CKeyID, std::pair<CPubKey, KeyOriginInfo>> misc_pubkeys;
+    CFalconPubKey falcon_pubkey; ///< Witness v2 Falcon-512 public key for PSBT signing/finalization
+    std::vector<unsigned char> falcon_sig; ///< Witness v2 Falcon-512 signature (sig || hashtype) for PSBT
+    bool missing_falcon_sig = false; ///< True if a Witness v2 Falcon-512 signature is missing
     std::vector<CKeyID> missing_pubkeys; ///< KeyIDs of pubkeys which could not be found
     std::vector<CKeyID> missing_sigs; ///< KeyIDs of pubkeys for signatures which could not be found
     uint160 missing_redeem_script; ///< ScriptID of the missing redeemScript (if any)

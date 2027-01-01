@@ -36,16 +36,17 @@ class TxnMallTest(BitcoinTestFramework):
         else:
             output_type = "legacy"
 
-        # All nodes should start with 1,250 BTC:
-        starting_balance = 1250
+        # WojakCoin cache (199 blocks, maturity=20, 100/90/45 WJK): each node has a distinct mature balance
+        starting_balances = [4550, 4455, 3375, 2475]
+        starting_balance = starting_balances[0]
         for i in range(4):
-            assert_equal(self.nodes[i].getbalance(), starting_balance)
+            assert_equal(self.nodes[i].getbalance(), starting_balances[i])
             self.nodes[i].getnewaddress()  # bug workaround, coins generated assigned to first getnewaddress!
 
         self.nodes[0].settxfee(.001)
 
         node0_address1 = self.nodes[0].getnewaddress(address_type=output_type)
-        node0_txid1 = self.nodes[0].sendtoaddress(node0_address1, 1219)
+        node0_txid1 = self.nodes[0].sendtoaddress(node0_address1, 4519)  # starting_balance - 31
         node0_tx1 = self.nodes[0].gettransaction(node0_txid1)
 
         node0_address2 = self.nodes[0].getnewaddress(address_type=output_type)
@@ -92,8 +93,7 @@ class TxnMallTest(BitcoinTestFramework):
         # Node0's balance should be starting balance, plus 50BTC for another
         # matured block, minus tx1 and tx2 amounts, and minus transaction fees:
         expected = starting_balance + node0_tx1["fee"] + node0_tx2["fee"]
-        if self.options.mine_block:
-            expected += 50
+        # Block 181 belongs to node 3, so mining 1 block on node 0 does not mature a node 0 coinbase
         expected += tx1["amount"] + tx1["fee"]
         expected += tx2["amount"] + tx2["fee"]
         assert_equal(self.nodes[0].getbalance(), expected)
@@ -134,9 +134,7 @@ class TxnMallTest(BitcoinTestFramework):
 
         # Check node0's total balance; should be same as before the clone, + 100 BTC for 2 matured,
         # less possible orphaned matured subsidy
-        expected += 100
-        if (self.options.mine_block):
-            expected -= 50
+        # Blocks 181-182 belong to node 3, not node 0, so no new node 0 coinbases matured
         assert_equal(self.nodes[0].getbalance(), expected)
 
 if __name__ == '__main__':

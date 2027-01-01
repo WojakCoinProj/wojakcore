@@ -14,7 +14,9 @@
 
 typedef std::vector<unsigned char> valtype;
 
-MutableTransactionSignatureCreator::MutableTransactionSignatureCreator(const CMutableTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, int nHashTypeIn) : txTo(txToIn), nIn(nInIn), nHashType(nHashTypeIn), amount(amountIn), checker(txTo, nIn, amountIn) {}
+MutableTransactionSignatureCreator::MutableTransactionSignatureCreator(const CMutableTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, int nHashTypeIn) : txTo(txToIn), nIn(nInIn), nHashType(nHashTypeIn), amount(amountIn), m_txdata(nullptr), checker(txTo, nIn, amountIn) {}
+
+MutableTransactionSignatureCreator::MutableTransactionSignatureCreator(const CMutableTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData* txdataIn, int nHashTypeIn) : txTo(txToIn), nIn(nInIn), nHashType(nHashTypeIn), amount(amountIn), m_txdata(txdataIn), checker(txdataIn ? MutableTransactionSignatureChecker(txTo, nIn, amountIn, *txdataIn) : MutableTransactionSignatureChecker(txTo, nIn, amountIn)) {}
 
 bool MutableTransactionSignatureCreator::CreateSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const CKeyID& address, const CScript& scriptCode, SigVersion sigversion) const
 {
@@ -30,6 +32,22 @@ bool MutableTransactionSignatureCreator::CreateSig(const SigningProvider& provid
     if (!key.Sign(hash, vchSig))
         return false;
     vchSig.push_back((unsigned char)nHashType);
+    return true;
+}
+
+bool MutableTransactionSignatureCreator::CreateFalconSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const WitnessV2Falcon512& keyhash, CFalconPubKey& pubkey_out) const
+{
+    if (!m_txdata) return false;
+    CFalconKey key;
+    if (!provider.GetFalconKey(keyhash, key)) return false;
+    pubkey_out = key.GetPubKey();
+    if (!pubkey_out.IsValid() || WitnessV2Falcon512(pubkey_out) != keyhash) return false;
+    if (nHashType < 0 || nHashType > 0xff) return false;
+    uint8_t hashtype = static_cast<uint8_t>(nHashType);
+    uint256 sighash;
+    if (!SignatureHashFalcon512(sighash, *txTo, nIn, hashtype, *m_txdata)) return false;
+    if (!key.Sign(sighash, vchSig)) return false;
+    vchSig.push_back(hashtype);
     return true;
 }
 
@@ -164,6 +182,10 @@ static bool SignStep(const SigningProvider& provider, const BaseSignatureCreator
         ret.push_back(vSolutions[0]);
         return true;
 
+    case TxoutType::WITNESS_V2_FALCON512:
+        ret.push_back(vSolutions[0]);
+        return true;
+
     case TxoutType::WITNESS_V0_SCRIPTHASH:
         CRIPEMD160().Write(&vSolutions[0][0], vSolutions[0].size()).Finalize(h160.begin());
         if (GetCScript(provider, sigdata, CScriptID{h160}, scriptRet)) {
@@ -238,6 +260,50 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
         sigdata.scriptWitness.stack = result;
         sigdata.witness = true;
         result.clear();
+    } else if (solved && whichType == TxoutType::WITNESS_V2_FALCON512) {
+        if (P2SH) {
+            solved = false;
+        } else {
+            WitnessV2Falcon512 keyhash;
+            std::copy(result[0].begin(), result[0].end(), keyhash.begin());
+            sigdata.witness = true;
+            result.clear();
+            CFalconPubKey pubkey;
+            if (sigdata.falcon_pubkey.IsValid() && WitnessV2Falcon512(sigdata.falcon_pubkey) == keyhash) {
+                pubkey = sigdata.falcon_pubkey;
+            } else if (provider.GetFalconPubKey(keyhash, pubkey) && pubkey.IsValid() && WitnessV2Falcon512(pubkey) == keyhash) {
+                sigdata.falcon_pubkey = pubkey;
+            }
+
+            if (!sigdata.falcon_sig.empty() && pubkey.IsValid()) {
+                // Verify pre-existing Falcon-512 signature (e.g., from PSBT) before finalizing
+                if (creator.Checker().CheckFalcon512Signature(sigdata.falcon_sig, MakeSpan(pubkey), SigVersion::FALCON512)) {
+                    sigdata.scriptWitness.stack.clear();
+                    sigdata.scriptWitness.stack.push_back(sigdata.falcon_sig);
+                    sigdata.scriptWitness.stack.emplace_back(pubkey.begin(), pubkey.end());
+                    sigdata.witness = true;
+                    result.clear();
+                } else {
+                    // Reject tampered or invalid PSBT signature
+                    solved = false;
+                    sigdata.missing_falcon_sig = true;
+                }
+            } else {
+                std::vector<unsigned char> sig;
+                if (creator.CreateFalconSig(provider, sig, keyhash, pubkey)) {
+                    sigdata.falcon_pubkey = pubkey;
+                    sigdata.falcon_sig = sig;
+                    sigdata.scriptWitness.stack.clear();
+                    sigdata.scriptWitness.stack.push_back(std::move(sig));
+                    sigdata.scriptWitness.stack.emplace_back(pubkey.begin(), pubkey.end());
+                    sigdata.witness = true;
+                    result.clear();
+                } else {
+                    solved = false;
+                    sigdata.missing_falcon_sig = true;
+                }
+            }
+        }
     } else if (solved && whichType == TxoutType::WITNESS_UNKNOWN) {
         sigdata.witness = true;
     }
@@ -248,7 +314,11 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
     sigdata.scriptSig = PushAll(result);
 
     // Test solution
-    sigdata.complete = solved && VerifyScript(sigdata.scriptSig, fromPubKey, &sigdata.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, creator.Checker());
+    if (solved && whichType == TxoutType::WITNESS_V2_FALCON512 && &creator == &DUMMY_SIGNATURE_CREATOR) {
+        sigdata.complete = true;
+    } else {
+        sigdata.complete = solved && VerifyScript(sigdata.scriptSig, fromPubKey, &sigdata.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, creator.Checker());
+    }
     return sigdata.complete;
 }
 
@@ -371,6 +441,12 @@ void SignatureData::MergeSignatureData(SignatureData sigdata)
         witness_script = sigdata.witness_script;
     }
     signatures.insert(std::make_move_iterator(sigdata.signatures.begin()), std::make_move_iterator(sigdata.signatures.end()));
+    if (!falcon_pubkey.IsValid() && sigdata.falcon_pubkey.IsValid()) {
+        falcon_pubkey = sigdata.falcon_pubkey;
+    }
+    if (falcon_sig.empty() && !sigdata.falcon_sig.empty()) {
+        falcon_sig = std::move(sigdata.falcon_sig);
+    }
 }
 
 bool SignSignature(const SigningProvider &provider, const CScript& fromPubKey, CMutableTransaction& txTo, unsigned int nIn, const CAmount& amount, int nHashType)
@@ -402,6 +478,7 @@ class DummySignatureChecker final : public BaseSignatureChecker
 public:
     DummySignatureChecker() {}
     bool CheckECDSASignature(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override { return true; }
+    bool CheckFalcon512Signature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, SigVersion sigversion, ScriptError* serror = nullptr) const override { return true; }
 };
 const DummySignatureChecker DUMMY_CHECKER;
 
@@ -425,6 +502,19 @@ public:
         vchSig[5 + m_r_len] = m_s_len;
         vchSig[6 + m_r_len] = 0x01;
         vchSig[6 + m_r_len + m_s_len] = SIGHASH_ALL;
+        return true;
+    }
+    bool CreateFalconSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const WitnessV2Falcon512& keyhash, CFalconPubKey& pubkey_out) const override
+    {
+        // Worst-case Falcon-512 signature size + 1-byte sighash type for conservative fee estimation
+        vchSig.assign(FALCON512_MAX_SIG_SIZE + 1, 0x00);
+        vchSig[0] = 0x39;
+        vchSig.back() = SIGHASH_ALL;
+        if (!provider.GetFalconPubKey(keyhash, pubkey_out)) {
+            std::array<unsigned char, FALCON512_PUBKEY_SIZE> dummy_pk{};
+            dummy_pk[0] = 0x09;
+            pubkey_out.Set(dummy_pk);
+        }
         return true;
     }
 };
@@ -457,7 +547,7 @@ bool IsSegWitOutput(const SigningProvider& provider, const CScript& script)
 {
     std::vector<valtype> solutions;
     auto whichtype = Solver(script, solutions);
-    if (whichtype == TxoutType::WITNESS_V0_SCRIPTHASH || whichtype == TxoutType::WITNESS_V0_KEYHASH || whichtype == TxoutType::WITNESS_UNKNOWN) return true;
+    if (whichtype == TxoutType::WITNESS_V0_SCRIPTHASH || whichtype == TxoutType::WITNESS_V0_KEYHASH || whichtype == TxoutType::WITNESS_V2_FALCON512 || whichtype == TxoutType::WITNESS_UNKNOWN) return true;
     if (whichtype == TxoutType::SCRIPTHASH) {
         auto h160 = uint160(solutions[0]);
         CScript subscript;
@@ -477,6 +567,23 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
     // transaction to avoid rehashing.
     const CTransaction txConst(mtx);
     // Sign what we can:
+    // Precompute BIP341/Falcon-512 transaction data when all spent outputs are known
+    PrecomputedTransactionData txdata;
+    std::vector<CTxOut> spent_outputs;
+    spent_outputs.reserve(mtx.vin.size());
+    bool have_all_coins = true;
+    for (const CTxIn& txin : mtx.vin) {
+        auto coin = coins.find(txin.prevout);
+        if (coin == coins.end() || coin->second.IsSpent()) {
+            have_all_coins = false;
+            break;
+        }
+        spent_outputs.push_back(coin->second.out);
+    }
+    if (have_all_coins) {
+        txdata.Init(mtx, std::move(spent_outputs));
+    }
+
     for (unsigned int i = 0; i < mtx.vin.size(); i++) {
         CTxIn& txin = mtx.vin[i];
         auto coin = coins.find(txin.prevout);
@@ -490,7 +597,7 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
         SignatureData sigdata = DataFromTransaction(mtx, i, coin->second.out);
         // Only sign SIGHASH_SINGLE if there's a corresponding output:
         if (!fHashSingle || (i < mtx.vout.size())) {
-            ProduceSignature(*keystore, MutableTransactionSignatureCreator(&mtx, i, amount, nHashType), prevPubKey, sigdata);
+            ProduceSignature(*keystore, MutableTransactionSignatureCreator(&mtx, i, amount, have_all_coins ? &txdata : nullptr, nHashType), prevPubKey, sigdata);
         }
 
         UpdateInput(txin, sigdata);
@@ -502,7 +609,8 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
         }
 
         ScriptError serror = SCRIPT_ERR_OK;
-        if (!VerifyScript(txin.scriptSig, prevPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, TransactionSignatureChecker(&txConst, i, amount), &serror)) {
+        const TransactionSignatureChecker checker = have_all_coins ? TransactionSignatureChecker(&txConst, i, amount, txdata) : TransactionSignatureChecker(&txConst, i, amount);
+        if (!VerifyScript(txin.scriptSig, prevPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, checker, &serror)) {
             if (serror == SCRIPT_ERR_INVALID_STACK_OPERATION) {
                 // Unable to sign input and verification failed (possible attempt to partially sign).
                 input_errors[i] = "Unable to sign input, invalid stack size (possibly missing key)";

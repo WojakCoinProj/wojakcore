@@ -54,6 +54,14 @@ ReceiveCoinsDialog::ReceiveCoinsDialog(const PlatformStyle *_platformStyle, QWid
     contextMenu->addAction(copyMessageAction);
     contextMenu->addAction(copyAmountAction);
 
+    // Keep Bech32 and Falcon-512 checkboxes mutually exclusive
+    connect(ui->useFalcon512, &QCheckBox::toggled, [this](bool checked) {
+        if (checked) ui->useBech32->setChecked(false);
+    });
+    connect(ui->useBech32, &QCheckBox::toggled, [this](bool checked) {
+        if (checked) ui->useFalcon512->setChecked(false);
+    });
+
     // context menu signals
     connect(ui->recentRequestsView, &QWidget::customContextMenuRequested, this, &ReceiveCoinsDialog::showMenu);
     connect(copyURIAction, &QAction::triggered, this, &ReceiveCoinsDialog::copyURI);
@@ -93,15 +101,24 @@ void ReceiveCoinsDialog::setModel(WalletModel *_model)
         columnResizingFixer = new GUIUtil::TableViewLastColumnResizingFixer(tableView, AMOUNT_MINIMUM_COLUMN_WIDTH, DATE_COLUMN_WIDTH, this);
 
         const bool segwit_active = model->wallet().isSegwitActive();
+        const bool falcon_active = model->wallet().isFalcon512Active();
         ui->useBech32->setEnabled(segwit_active);
+        ui->useFalcon512->setVisible(falcon_active);
+        ui->useFalcon512->setEnabled(falcon_active);
         if (!segwit_active) {
             // WojakCoin: segwit has not been activated on this chain yet, force legacy (base58).
             ui->useBech32->setCheckState(Qt::Unchecked);
             ui->useBech32->setToolTip(tr("Segwit (bech32) is not active on this chain yet."));
+            ui->useFalcon512->setCheckState(Qt::Unchecked);
+        } else if (falcon_active && model->wallet().getDefaultAddressType() == OutputType::FALCON512) {
+            ui->useFalcon512->setCheckState(Qt::Checked);
+            ui->useBech32->setCheckState(Qt::Unchecked);
         } else if (model->wallet().getDefaultAddressType() == OutputType::BECH32) {
             ui->useBech32->setCheckState(Qt::Checked);
+            ui->useFalcon512->setCheckState(Qt::Unchecked);
         } else {
             ui->useBech32->setCheckState(Qt::Unchecked);
+            ui->useFalcon512->setCheckState(Qt::Unchecked);
         }
 
         // Set the button to be enabled or disabled based on whether the wallet can give out new addresses.
@@ -154,11 +171,13 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
     QString label = ui->reqLabel->text();
     /* Generate new receiving address */
     OutputType address_type;
-    if (ui->useBech32->isChecked()) {
+    if (!ui->useFalcon512->isHidden() && ui->useFalcon512->isChecked()) {
+        address_type = OutputType::FALCON512;
+    } else if (ui->useBech32->isChecked()) {
         address_type = OutputType::BECH32;
     } else {
         address_type = model->wallet().getDefaultAddressType();
-        if (address_type == OutputType::BECH32) {
+        if (address_type == OutputType::BECH32 || address_type == OutputType::FALCON512) {
             address_type = OutputType::P2SH_SEGWIT;
         }
     }

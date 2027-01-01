@@ -14,6 +14,7 @@
 #include <vector>
 
 using ExtPubKeyMap = std::unordered_map<uint32_t, CExtPubKey>;
+using FalconPubKeyMap = std::unordered_map<uint32_t, CFalconPubKey>;
 
 /** Cache for single descriptor's derived extended pubkeys */
 class DescriptorCache {
@@ -22,6 +23,8 @@ private:
     std::unordered_map<uint32_t, ExtPubKeyMap> m_derived_xpubs;
     /** Map key expression index -> parent xpub */
     ExtPubKeyMap m_parent_xpubs;
+    /** Map key expression index -> map of (key derivation index -> Falcon-512 pubkey) */
+    std::unordered_map<uint32_t, FalconPubKeyMap> m_derived_falcon_pubkeys;
 
 public:
     /** Cache a parent xpub
@@ -55,6 +58,12 @@ public:
     const ExtPubKeyMap GetCachedParentExtPubKeys() const;
     /** Retrieve all cached derived xpubs */
     const std::unordered_map<uint32_t, ExtPubKeyMap> GetCachedDerivedExtPubKeys() const;
+    /** Cache a Falcon-512 public key derived at an index */
+    void CacheDerivedFalconPubKey(uint32_t key_exp_pos, uint32_t der_index, const CFalconPubKey& pubkey);
+    /** Retrieve a cached Falcon-512 public key derived at an index */
+    bool GetCachedDerivedFalconPubKey(uint32_t key_exp_pos, uint32_t der_index, CFalconPubKey& pubkey) const;
+    /** Retrieve all cached derived Falcon-512 pubkeys */
+    const std::unordered_map<uint32_t, FalconPubKeyMap> GetCachedDerivedFalconPubKeys() const;
 };
 
 /** \brief Interface for parsed descriptor objects.
@@ -86,6 +95,9 @@ struct Descriptor {
 
     /** Convert the descriptor back to a string, undoing parsing. */
     virtual std::string ToString() const = 0;
+
+    /** Internal serialization form for local wallet database storage (never exported over public RPCs). */
+    virtual std::string ToInternalString() const { return ToString(); }
 
     /** Whether this descriptor will return one scriptPubKey or multiple (aka is or is not combo) */
     virtual bool IsSingleType() const = 0;

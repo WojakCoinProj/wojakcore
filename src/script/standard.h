@@ -7,6 +7,7 @@
 #define BITCOIN_SCRIPT_STANDARD_H
 
 #include <script/interpreter.h>
+#include <crypto/falcon512.h>
 #include <uint256.h>
 
 #include <boost/variant.hpp>
@@ -130,6 +131,7 @@ enum class TxoutType {
     WITNESS_V0_SCRIPTHASH,
     WITNESS_V0_KEYHASH,
     WITNESS_V1_TAPROOT,
+    WITNESS_V2_FALCON512,
     WITNESS_UNKNOWN, //!< Only for Witness versions not already defined above
 };
 
@@ -179,6 +181,13 @@ struct WitnessV0KeyHash : public BaseHash<uint160>
 CKeyID ToKeyID(const WitnessV0KeyHash& key_hash);
 
 //! CTxDestination subtype to encode any future Witness version
+struct WitnessV2Falcon512 : public BaseHash<uint256>
+{
+    WitnessV2Falcon512() : BaseHash() {}
+    explicit WitnessV2Falcon512(const uint256& hash) : BaseHash(hash) {}
+    explicit WitnessV2Falcon512(const CFalconPubKey& pubkey) : BaseHash(pubkey.GetHash()) {}
+};
+
 struct WitnessUnknown
 {
     unsigned int version;
@@ -211,7 +220,7 @@ struct WitnessUnknown
  *    (taproot outputs do not require their own type as long as no wallet support exists)
  *  A CTxDestination is the internal data type encoded in a bitcoin address
  */
-typedef boost::variant<CNoDestination, PKHash, ScriptHash, WitnessV0ScriptHash, WitnessV0KeyHash, WitnessUnknown> CTxDestination;
+typedef boost::variant<CNoDestination, PKHash, ScriptHash, WitnessV0ScriptHash, WitnessV0KeyHash, WitnessV2Falcon512, WitnessUnknown> CTxDestination;
 
 /** Check whether a CTxDestination is a CNoDestination. */
 bool IsValidDestination(const CTxDestination& dest);

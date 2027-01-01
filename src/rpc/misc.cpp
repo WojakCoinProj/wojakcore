@@ -180,7 +180,7 @@ static RPCHelpMan getdescriptorinfo()
     result.pushKV("checksum", GetDescriptorChecksum(request.params[0].get_str()));
     result.pushKV("isrange", desc->IsRange());
     result.pushKV("issolvable", desc->IsSolvable());
-    result.pushKV("hasprivatekeys", provider.keys.size() > 0);
+    result.pushKV("hasprivatekeys", provider.keys.size() > 0 || provider.falcon_keys.size() > 0);
     return result;
 },
     };

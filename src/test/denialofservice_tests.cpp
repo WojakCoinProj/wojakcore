@@ -173,7 +173,8 @@ BOOST_AUTO_TEST_CASE(stale_tip_peer_management)
         BOOST_CHECK(node->fDisconnect == false);
     }
 
-    SetMockTime(GetTime() + 3 * chainparams.GetConsensus().nPowTargetSpacing + 1);
+    // Must exceed both 3 * nPowTargetSpacing (stale tip threshold) and STALE_CHECK_INTERVAL (10 min).
+    SetMockTime(GetTime() + std::max<int64_t>(3 * chainparams.GetConsensus().nPowTargetSpacing, 10 * 60) + 1);
 
     // Now tip should definitely be stale, and we should look for an extra
     // outbound peer

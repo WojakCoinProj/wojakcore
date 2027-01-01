@@ -27,7 +27,7 @@ class ToolWalletTest(BitcoinTestFramework):
         self.skip_if_no_wallet_tool()
 
     def bitcoin_wallet_process(self, *args):
-        binary = self.config["environment"]["BUILDDIR"] + '/src/bitcoin-wallet' + self.config["environment"]["EXEEXT"]
+        binary = self.config["environment"]["BUILDDIR"] + '/src/wojakcoin-wallet' + self.config["environment"]["EXEEXT"]
         args = ['-datadir={}'.format(self.nodes[0].datadir), '-chain=%s' % self.chain] + list(args)
         return subprocess.Popen([binary] + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
 
@@ -107,7 +107,7 @@ class ToolWalletTest(BitcoinTestFramework):
                 Descriptors: yes
                 Encrypted: no
                 HD (hd seed available): yes
-                Keypool Size: 6
+                Keypool Size: 8
                 Transactions: 0
                 Address Book: 1
             ''')
@@ -164,7 +164,7 @@ class ToolWalletTest(BitcoinTestFramework):
                 Descriptors: yes
                 Encrypted: no
                 HD (hd seed available): yes
-                Keypool Size: 6
+                Keypool Size: 8
                 Transactions: 1
                 Address Book: 1
             ''')

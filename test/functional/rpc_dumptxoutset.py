@@ -29,19 +29,19 @@ class DumptxoutsetTest(BitcoinTestFramework):
 
         assert expected_path.is_file()
 
-        assert_equal(out['coins_written'], 100)
+        assert_equal(out['coins_written'], 290)  # heights 1-5: 1 coin each; heights 6-100: coinbase + LP + dev vault
         assert_equal(out['base_height'], 100)
         assert_equal(out['path'], str(expected_path))
         # Blockhash should be deterministic based on mocked time.
         assert_equal(
             out['base_hash'],
-            '6fd417acba2a8738b06fee43330c50d58e6a725046c3d843c8dd7e51d46d1ed6')
+            '57c8afd9210352bc3cef2df707ab51938c3efbe5303f42ad861c495495c5be19')
 
         with open(str(expected_path), 'rb') as f:
             digest = hashlib.sha256(f.read()).hexdigest()
             # UTXO snapshot hash should be deterministic based on mocked time.
             assert_equal(
-                digest, 'be032e5f248264ba08e11099ac09dbd001f6f87ffc68bf0f87043d8146d50664')
+                digest, '2549ea91a8edc259914874690d09d0db5497300229e429d1343cccec814cfca9')
 
         # Specifying a path to an existing file will fail.
         assert_raises_rpc_error(

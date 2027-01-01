@@ -361,6 +361,12 @@ public:
         static VersionBitsCache vbcache;
         return VersionBitsState(tip, Params().GetConsensus(), Consensus::DEPLOYMENT_TAPROOT, vbcache) == ThresholdState::ACTIVE;
     }
+    bool isFalcon512Active() override
+    {
+        const CBlockIndex* tip = ::ChainActive().Tip();
+        const auto& params = Params().GetConsensus();
+        return tip != nullptr && tip->nHeight >= params.SegwitHeight && tip->nHeight >= params.nFalcon512Height;
+    }
     bool shutdownRequested() override { return ShutdownRequested(); }
     int64_t getAdjustedTime() override { return GetAdjustedTime(); }
     void initMessage(const std::string& message) override { ::uiInterface.InitMessage(message); }

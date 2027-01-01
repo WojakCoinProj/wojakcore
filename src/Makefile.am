@@ -389,6 +389,7 @@ libbitcoin_wallet_tool_a_SOURCES = \
 
 # crypto primitives library
 crypto_libbitcoin_crypto_base_a_CPPFLAGS = $(AM_CPPFLAGS)
+crypto_libbitcoin_crypto_base_a_CFLAGS = $(AM_CFLAGS) $(PIE_FLAGS)
 crypto_libbitcoin_crypto_base_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 crypto_libbitcoin_crypto_base_a_SOURCES = \
   crypto/aes.cpp \
@@ -417,7 +418,18 @@ crypto_libbitcoin_crypto_base_a_SOURCES = \
   crypto/sha512.cpp \
   crypto/sha512.h \
   crypto/siphash.cpp \
-  crypto/siphash.h
+  crypto/siphash.h \
+  crypto/falcon512.cpp \
+  crypto/falcon512.h \
+  crypto/falcon512/api.h \
+  crypto/falcon512/codec.c \
+  crypto/falcon512/common.c \
+  crypto/falcon512/falcon512_verify.c \
+  crypto/falcon512/fips202.c \
+  crypto/falcon512/fips202.h \
+  crypto/falcon512/fpr.h \
+  crypto/falcon512/inner.h \
+  crypto/falcon512/vrfy.c
 
 if USE_ASM
 crypto_libbitcoin_crypto_base_a_SOURCES += crypto/sha256_sse4.cpp
@@ -480,9 +492,18 @@ libbitcoin_consensus_a_SOURCES = \
 
 # common: shared between wojakcoind, and bitcoin-qt and non-server tools
 libbitcoin_common_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
+libbitcoin_common_a_CFLAGS = $(AM_CFLAGS) $(PIE_FLAGS)
 libbitcoin_common_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 libbitcoin_common_a_SOURCES = \
   base58.cpp \
+  crypto/falcon512_key.cpp \
+  crypto/falcon512/falcon512_sign.c \
+  crypto/falcon512/fft.c \
+  crypto/falcon512/fpr.c \
+  crypto/falcon512/keygen.c \
+  crypto/falcon512/randombytes.h \
+  crypto/falcon512/rng.c \
+  crypto/falcon512/sign.c \
   bech32.cpp \
   bloom.cpp \
   chainparams.cpp \

@@ -2706,6 +2706,10 @@ OutputType CWallet::SanitizeOutputType(const OutputType type) const
         // WojakCoin: chain has not activated segwit yet, force legacy (base58) addresses.
         return OutputType::LEGACY;
     }
+    if (type == OutputType::FALCON512 && !chain().isFalcon512Active()) {
+        // WojakCoin: chain has not activated Falcon-512 yet, force legacy (base58) addresses.
+        return OutputType::LEGACY;
+    }
     return type;
 }
 
@@ -2716,25 +2720,49 @@ OutputType CWallet::TransactionChangeType(const Optional<OutputType>& change_typ
         return SanitizeOutputType(*change_type);
     }
 
-    // if m_default_address_type is legacy, use legacy address as change (even
-    // if some of the outputs are P2WPKH or P2WSH).
-    if (m_default_address_type == OutputType::LEGACY) {
-        return OutputType::LEGACY;
-    }
+    auto has_sanitized_internal = [this](OutputType t) {
+        return SanitizeOutputType(t) == t && GetScriptPubKeyMan(t, /* internal */ true) != nullptr;
+    };
 
-    // if any destination is P2WPKH or P2WSH, use P2WPKH for the change
-    // output.
+    // If any destination is Witness v2 Falcon-512 and Falcon-512 change is active and available,
+    // use Falcon-512 for change so quantum-resistant spends do not downgrade change to ECDSA.
     for (const auto& recipient : vecSend) {
-        // Check if any destination contains a witness program:
         int witnessversion = 0;
         std::vector<unsigned char> witnessprogram;
-        if (recipient.scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
-            return SanitizeOutputType(OutputType::BECH32);
+        if (recipient.scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram) &&
+            witnessversion == 2 && witnessprogram.size() == 32) {
+            if (has_sanitized_internal(OutputType::FALCON512)) {
+                return OutputType::FALCON512;
+            }
         }
     }
 
-    // else use m_default_address_type for change
-    return SanitizeOutputType(m_default_address_type);
+    OutputType preferred = SanitizeOutputType(m_default_address_type);
+    if (m_default_address_type != OutputType::LEGACY) {
+        // if any destination is P2WPKH or P2WSH, use P2WPKH for the change output.
+        for (const auto& recipient : vecSend) {
+            int witnessversion = 0;
+            std::vector<unsigned char> witnessprogram;
+            if (recipient.scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
+                preferred = SanitizeOutputType(OutputType::BECH32);
+                break;
+            }
+        }
+    }
+
+    if (GetScriptPubKeyMan(preferred, /* internal */ true) != nullptr) {
+        return preferred;
+    }
+
+    // Fallback for specialized descriptor wallets (e.g., Falcon-512-only wallets):
+    // pick the first active, sanitized internal ScriptPubKeyMan.
+    for (OutputType fallback : {OutputType::FALCON512, OutputType::BECH32, OutputType::P2SH_SEGWIT, OutputType::LEGACY}) {
+        if (has_sanitized_internal(fallback)) {
+            return fallback;
+        }
+    }
+
+    return preferred;
 }
 
 bool CWallet::CreateTransactionInternal(
@@ -4142,6 +4170,60 @@ bool CWallet::UpgradeWallet(int version, bilingual_str& error)
             return false;
         }
     }
+
+    // Upgrade pre-Falcon descriptor wallets by provisioning missing Falcon-512 descriptors
+    if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) && !IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        const bool need_ext = (m_external_spk_managers.count(OutputType::FALCON512) == 0);
+        const bool need_int = (m_internal_spk_managers.count(OutputType::FALCON512) == 0);
+        if (need_ext || need_int) {
+            if (IsLocked()) {
+                error = _("Error: Wallet is locked, please unlock it first to upgrade to Falcon-512 descriptors.");
+                return false;
+            }
+            // Try to reuse the existing master xprv from an active descriptor SPKM so seed backups remain unified
+            CExtKey master_key;
+            bool have_master = false;
+            for (auto spk_man : GetActiveScriptPubKeyMans()) {
+                auto* desc_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
+                if (!desc_man) continue;
+                std::string desc_str;
+                if (!desc_man->GetDescriptorString(desc_str, /*priv=*/true)) continue;
+                for (const char* prefix : {"xprv", "tprv"}) {
+                    size_t pos = desc_str.find(prefix);
+                    if (pos == std::string::npos) continue;
+                    size_t end = desc_str.find_first_of("/)#", pos);
+                    if (end == std::string::npos) end = desc_str.size();
+                    CExtKey candidate = DecodeExtKey(desc_str.substr(pos, end - pos));
+                    if (candidate.key.IsValid()) {
+                        master_key = candidate;
+                        have_master = true;
+                        break;
+                    }
+                }
+                if (have_master) break;
+            }
+            if (!have_master) {
+                CKey seed_key;
+                seed_key.MakeNewKey(true);
+                master_key.SetSeed(seed_key.begin(), seed_key.size());
+            }
+            for (bool internal : {false, true}) {
+                const auto& spk_map = internal ? m_internal_spk_managers : m_external_spk_managers;
+                if (spk_map.count(OutputType::FALCON512) > 0) continue;
+                auto spk_manager = std::unique_ptr<DescriptorScriptPubKeyMan>(new DescriptorScriptPubKeyMan(*this, internal));
+                if (IsCrypted()) {
+                    if (!spk_manager->CheckDecryptionKey(vMasterKey) && !spk_manager->Encrypt(vMasterKey, nullptr)) {
+                        error = _("Could not encrypt new Falcon-512 descriptors");
+                        return false;
+                    }
+                }
+                spk_manager->SetupDescriptorGeneration(master_key, OutputType::FALCON512);
+                uint256 id = spk_manager->GetID();
+                m_spk_managers[id] = std::move(spk_manager);
+                AddActiveScriptPubKeyMan(id, OutputType::FALCON512, internal);
+            }
+        }
+    }
     return true;
 }
 
@@ -4544,6 +4626,10 @@ ScriptPubKeyMan* CWallet::AddWalletDescriptor(WalletDescriptor& desc, const Flat
     for (const auto& entry : signing_provider.keys) {
         const CKey& key = entry.second;
         new_spk_man->AddDescriptorKey(key, key.GetPubKey());
+    }
+    for (const auto& entry : signing_provider.falcon_keys) {
+        const CFalconKey& fkey = entry.second;
+        new_spk_man->AddDescriptorFalconKey(fkey, fkey.GetPubKey());
     }
 
     // Top up key pool, the manager will generate new scriptPubKeys internally

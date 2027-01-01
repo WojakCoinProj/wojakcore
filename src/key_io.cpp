@@ -55,6 +55,14 @@ public:
         return bech32::Encode(bech32::Encoding::BECH32, m_params.Bech32HRP(), data);
     }
 
+    std::string operator()(const WitnessV2Falcon512& id) const
+    {
+        std::vector<unsigned char> data = {2};
+        data.reserve(53);
+        ConvertBits<8, 5, true>([&](unsigned char c) { data.push_back(c); }, id.begin(), id.end());
+        return bech32::Encode(bech32::Encoding::BECH32M, m_params.Bech32HRP(), data);
+    }
+
     std::string operator()(const WitnessUnknown& id) const
     {
         if (id.version < 1 || id.version > 16 || id.length < 2 || id.length > 40) {
@@ -123,6 +131,11 @@ CTxDestination DecodeDestination(const std::string& str, const CChainParams& par
             }
             if (version > 16 || data.size() < 2 || data.size() > 40) {
                 return CNoDestination();
+            }
+            if (version == 2 && data.size() == WITNESS_V2_FALCON512_SIZE) {
+                WitnessV2Falcon512 hash;
+                std::copy(data.begin(), data.end(), hash.begin());
+                return hash;
             }
             WitnessUnknown unk;
             unk.version = version;

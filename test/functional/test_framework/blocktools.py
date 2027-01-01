@@ -39,11 +39,21 @@ from .script import (
     OP_1,
     OP_CHECKMULTISIG,
     OP_CHECKSIG,
+    OP_EQUAL,
+    OP_HASH160,
     OP_RETURN,
     OP_TRUE,
     hash160,
 )
 from .util import assert_equal
+
+COINBASE_MATURITY = 20  # WojakCoin regtest/mainnet maturity
+
+# WojakCoin regtest development fund parameters (from src/chainparams.cpp)
+DEV_FUND_START_HEIGHT = 5
+DEV_FUND_LAST_HEIGHT = 5000
+REGTEST_LP_INCENTIVE_SCRIPT = CScript([OP_HASH160, bytes.fromhex('6a3856b1a911fc28344dc06626581da70f49f36f'), OP_EQUAL])
+REGTEST_DEV_VAULT_SCRIPT = CScript([OP_HASH160, bytes.fromhex('4cc738a67c2c46ae95639de9c3f715a65c88aae6'), OP_EQUAL])
 
 WITNESS_SCALE_FACTOR = 4
 MAX_BLOCK_SIGOPS = 20000
@@ -63,7 +73,7 @@ def create_block(hashprev=None, coinbase=None, ntime=None, *, version=None, tmpl
     block = CBlock()
     if tmpl is None:
         tmpl = {}
-    block.nVersion = version or tmpl.get('version') or 1
+    block.nVersion = version or tmpl.get('version') or 4  # WojakCoin regtest buries BIP65/66 at height 0 (requires nVersion >= 4)
     block.nTime = ntime or tmpl.get('curtime') or int(time.time() + 600)
     block.hashPrevBlock = hashprev or int(tmpl['previousblockhash'], 0x10)
     if tmpl and not tmpl.get('bits') is None:
@@ -125,16 +135,26 @@ def create_coinbase(height, pubkey=None, extra_output_script=None, fees=0):
     script. This is useful to pad block weight/sigops as needed. """
     coinbase = CTransaction()
     coinbase.vin.append(CTxIn(COutPoint(0, 0xffffffff), script_BIP34_coinbase_height(height), 0xffffffff))
-    coinbaseoutput = CTxOut()
-    coinbaseoutput.nValue = 50 * COIN
+    subsidy = 100 * COIN  # WojakCoin initial block subsidy
     halvings = int(height / 150)  # regtest
-    coinbaseoutput.nValue >>= halvings
-    coinbaseoutput.nValue += fees
+    subsidy >>= halvings
+    coinbaseoutput = CTxOut()
     if pubkey is not None:
         coinbaseoutput.scriptPubKey = CScript([pubkey, OP_CHECKSIG])
     else:
         coinbaseoutput.scriptPubKey = CScript([OP_TRUE])
-    coinbase.vout = [coinbaseoutput]
+    if DEV_FUND_START_HEIGHT < height <= DEV_FUND_LAST_HEIGHT:
+        lp_amount = (subsidy * 8) // 100
+        dev_vault_amount = (subsidy * 2) // 100
+        coinbaseoutput.nValue = subsidy - lp_amount - dev_vault_amount + fees
+        coinbase.vout = [
+            coinbaseoutput,
+            CTxOut(lp_amount, REGTEST_LP_INCENTIVE_SCRIPT),
+            CTxOut(dev_vault_amount, REGTEST_DEV_VAULT_SCRIPT),
+        ]
+    else:
+        coinbaseoutput.nValue = subsidy + fees
+        coinbase.vout = [coinbaseoutput]
     if extra_output_script is not None:
         coinbaseoutput2 = CTxOut()
         coinbaseoutput2.nValue = 0

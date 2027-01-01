@@ -225,6 +225,9 @@ public:
     //! Check if the chain has activated taproot (BIP 341) yet.
     virtual bool isTaprootActive() = 0;
 
+    //! Check if the chain has activated Witness v2 Falcon-512 yet.
+    virtual bool isFalcon512Active() = 0;
+
     //! Check if shutdown requested.
     virtual bool shutdownRequested() = 0;
 

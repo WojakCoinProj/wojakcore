@@ -267,11 +267,18 @@ BOOST_AUTO_TEST_CASE(versionbits_sanity)
         // Make sure that no deployment tries to set an invalid bit.
         BOOST_CHECK_EQUAL(bitmask & ~(uint32_t)VERSIONBITS_TOP_MASK, bitmask);
 
-        // Check min_activation_height is on a retarget boundary
-        BOOST_CHECK_EQUAL(mainnetParams.vDeployments[i].min_activation_height % mainnetParams.nMinerConfirmationWindow, 0U);
-        // Check min_activation_height is 0 for ALWAYS_ACTIVE and never active deployments
-        if (mainnetParams.vDeployments[i].nStartTime == Consensus::BIP9Deployment::ALWAYS_ACTIVE || mainnetParams.vDeployments[i].nStartTime == Consensus::BIP9Deployment::NEVER_ACTIVE) {
-            BOOST_CHECK_EQUAL(mainnetParams.vDeployments[i].min_activation_height, 0);
+        const auto& dep = mainnetParams.vDeployments[i];
+        // WojakCoin sets min_activation_height = INT_MAX on NEVER_ACTIVE deployments (e.g. Taproot)
+        // as an explicit sentinel; VersionBitsState returns FAILED immediately for NEVER_ACTIVE.
+        if (dep.nStartTime == Consensus::BIP9Deployment::NEVER_ACTIVE) {
+            BOOST_CHECK(dep.min_activation_height == 0 || dep.min_activation_height == std::numeric_limits<int>::max());
+        } else {
+            // Check min_activation_height is on a retarget boundary
+            BOOST_CHECK_EQUAL(dep.min_activation_height % mainnetParams.nMinerConfirmationWindow, 0U);
+            // Check min_activation_height is 0 for ALWAYS_ACTIVE deployments
+            if (dep.nStartTime == Consensus::BIP9Deployment::ALWAYS_ACTIVE) {
+                BOOST_CHECK_EQUAL(dep.min_activation_height, 0);
+            }
         }
 
         // Verify that the deployment windows of different deployment using the

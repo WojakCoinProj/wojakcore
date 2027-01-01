@@ -66,7 +66,10 @@ public:
         consensus.BIP65Height = std::numeric_limits<int>::max();
         consensus.BIP66Height = std::numeric_limits<int>::max();
         consensus.CSVHeight = std::numeric_limits<int>::max();
-        consensus.SegwitHeight = std::numeric_limits<int>::max();
+        // Activate SegWit (BIP 141/143/147) and Witness v2 Falcon-512 together at height 288,200
+        // (est. Thursday, Jan 21, 2027 ~midday PST at 120s/block from tip 273,360).
+        consensus.SegwitHeight = 288200;
+        consensus.nFalcon512Height = 288200;
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256S("00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         consensus.nPowTargetTimespan = 6 * 60;
@@ -181,7 +184,10 @@ public:
         consensus.BIP65Height = std::numeric_limits<int>::max();
         consensus.BIP66Height = std::numeric_limits<int>::max();
         consensus.CSVHeight = std::numeric_limits<int>::max();
-        consensus.SegwitHeight = std::numeric_limits<int>::max();
+        // Testnet: SegWit active from genesis; Falcon-512 activates at height 5,000
+        // (~1 week from genesis at 120s/block; no live public testnet exists).
+        consensus.SegwitHeight = 0;
+        consensus.nFalcon512Height = 5000;
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256S("00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         consensus.nPowTargetTimespan = 6 * 60;
@@ -267,7 +273,7 @@ public:
  */
 class CRegTestParams : public CChainParams {
 public:
-    CRegTestParams() {
+    explicit CRegTestParams(const ArgsManager& args) {
         strNetworkID = CBaseChainParams::REGTEST;
         consensus.nSubsidyHalvingInterval = 150;
         consensus.BIP16Exception = uint256();
@@ -277,6 +283,27 @@ public:
         consensus.BIP66Height = 0;
         consensus.CSVHeight = 0;
         consensus.SegwitHeight = 0;
+        if (args.IsArgSet("-segwitheight")) {
+            int64_t height = args.GetArg("-segwitheight", consensus.SegwitHeight);
+            if (height < -1 || height >= std::numeric_limits<int>::max()) {
+                throw std::runtime_error(strprintf("Activation height %ld for segwit is out of valid range. Use -1 to disable segwit.", height));
+            } else if (height == -1) {
+                consensus.SegwitHeight = std::numeric_limits<int>::max();
+            } else {
+                consensus.SegwitHeight = static_cast<int>(height);
+            }
+        }
+        consensus.nFalcon512Height = 0;
+        if (args.IsArgSet("-falcon512height")) {
+            int64_t height = args.GetArg("-falcon512height", consensus.nFalcon512Height);
+            if (height < -1 || height >= std::numeric_limits<int>::max()) {
+                throw std::runtime_error(strprintf("Activation height %ld for falcon512 is out of valid range. Use -1 to disable falcon512.", height));
+            } else if (height == -1) {
+                consensus.nFalcon512Height = std::numeric_limits<int>::max();
+            } else {
+                consensus.nFalcon512Height = static_cast<int>(height);
+            }
+        }
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         consensus.nPowTargetTimespan = 6 * 60;
@@ -376,7 +403,7 @@ std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, c
     else if (chain == CBaseChainParams::SIGNET)
         return std::unique_ptr<const CChainParams>(new CTestNetParams());
     else if (chain == CBaseChainParams::REGTEST)
-        return std::unique_ptr<const CChainParams>(new CRegTestParams());
+        return std::unique_ptr<const CChainParams>(new CRegTestParams(args));
     throw std::runtime_error(strprintf("%s: Unknown chain %s.", __func__, chain));
 }
 

@@ -42,6 +42,7 @@ bool PartiallySignedTransaction::AddInput(const CTxIn& txin, PSBTInput& psbtin)
     }
     tx->vin.push_back(txin);
     psbtin.partial_sigs.clear();
+    psbtin.falcon_sig.clear();
     psbtin.final_script_sig.clear();
     psbtin.final_script_witness.SetNull();
     inputs.push_back(psbtin);
@@ -74,7 +75,7 @@ bool PartiallySignedTransaction::GetInputUTXO(CTxOut& utxo, int input_index) con
 
 bool PSBTInput::IsNull() const
 {
-    return !non_witness_utxo && witness_utxo.IsNull() && partial_sigs.empty() && unknown.empty() && hd_keypaths.empty() && redeem_script.empty() && witness_script.empty();
+    return !non_witness_utxo && witness_utxo.IsNull() && partial_sigs.empty() && !falcon_pubkey.IsValid() && falcon_sig.empty() && unknown.empty() && hd_keypaths.empty() && redeem_script.empty() && witness_script.empty();
 }
 
 void PSBTInput::FillSignatureData(SignatureData& sigdata) const
@@ -92,6 +93,12 @@ void PSBTInput::FillSignatureData(SignatureData& sigdata) const
     }
 
     sigdata.signatures.insert(partial_sigs.begin(), partial_sigs.end());
+    if (falcon_pubkey.IsValid()) {
+        sigdata.falcon_pubkey = falcon_pubkey;
+    }
+    if (!falcon_sig.empty()) {
+        sigdata.falcon_sig = falcon_sig;
+    }
     if (!redeem_script.empty()) {
         sigdata.redeem_script = redeem_script;
     }
@@ -107,6 +114,8 @@ void PSBTInput::FromSignatureData(const SignatureData& sigdata)
 {
     if (sigdata.complete) {
         partial_sigs.clear();
+        falcon_pubkey = CFalconPubKey();
+        falcon_sig.clear();
         hd_keypaths.clear();
         redeem_script.clear();
         witness_script.clear();
@@ -121,6 +130,12 @@ void PSBTInput::FromSignatureData(const SignatureData& sigdata)
     }
 
     partial_sigs.insert(sigdata.signatures.begin(), sigdata.signatures.end());
+    if (!falcon_pubkey.IsValid() && sigdata.falcon_pubkey.IsValid()) {
+        falcon_pubkey = sigdata.falcon_pubkey;
+    }
+    if (falcon_sig.empty() && !sigdata.falcon_sig.empty()) {
+        falcon_sig = sigdata.falcon_sig;
+    }
     if (redeem_script.empty() && !sigdata.redeem_script.empty()) {
         redeem_script = sigdata.redeem_script;
     }
@@ -141,6 +156,12 @@ void PSBTInput::Merge(const PSBTInput& input)
     }
 
     partial_sigs.insert(input.partial_sigs.begin(), input.partial_sigs.end());
+    if (!falcon_pubkey.IsValid() && input.falcon_pubkey.IsValid()) {
+        falcon_pubkey = input.falcon_pubkey;
+    }
+    if (falcon_sig.empty() && !input.falcon_sig.empty()) {
+        falcon_sig = input.falcon_sig;
+    }
     hd_keypaths.insert(input.hd_keypaths.begin(), input.hd_keypaths.end());
     unknown.insert(input.unknown.begin(), input.unknown.end());
 
@@ -267,7 +288,19 @@ bool SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& 
     if (use_dummy) {
         sig_complete = ProduceSignature(provider, DUMMY_SIGNATURE_CREATOR, utxo.scriptPubKey, sigdata);
     } else {
-        MutableTransactionSignatureCreator creator(&tx, index, utxo.nValue, sighash);
+        PrecomputedTransactionData txdata;
+        std::vector<CTxOut> spent_outputs(tx.vin.size());
+        bool have_all_utxos = true;
+        for (size_t i = 0; i < tx.vin.size(); ++i) {
+            if (!psbt.GetInputUTXO(spent_outputs[i], i)) {
+                have_all_utxos = false;
+                break;
+            }
+        }
+        if (have_all_utxos) {
+            txdata.Init(tx, std::move(spent_outputs));
+        }
+        MutableTransactionSignatureCreator creator(&tx, index, utxo.nValue, have_all_utxos ? &txdata : nullptr, sighash);
         sig_complete = ProduceSignature(provider, creator, utxo.scriptPubKey, sigdata);
     }
     // Verify that a witness signature was produced in case one was required.
@@ -287,6 +320,7 @@ bool SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& 
         out_sigdata->missing_sigs = sigdata.missing_sigs;
         out_sigdata->missing_redeem_script = sigdata.missing_redeem_script;
         out_sigdata->missing_witness_script = sigdata.missing_witness_script;
+        out_sigdata->missing_falcon_sig = sigdata.missing_falcon_sig;
     }
 
     return sig_complete;

@@ -27,7 +27,7 @@ class P2PBlocksOnly(BitcoinTestFramework):
                 'vout': 0
             }],
             outputs=[{
-                self.nodes[0].get_deterministic_priv_key().address: 50 - 0.00125
+                self.nodes[0].get_deterministic_priv_key().address: 100 - 0.00125  # WojakCoin block 1 subsidy is 100 WJK
             }],
         )
         sigtx = self.nodes[0].signrawtransactionwithkey(

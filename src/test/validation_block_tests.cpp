@@ -22,6 +22,7 @@ static const std::vector<unsigned char> V_OP_TRUE{OP_TRUE};
 
 namespace validation_block_tests {
 struct MinerTestingSetup : public RegTestingSetup {
+    std::map<uint256, int> m_block_heights;
     std::shared_ptr<CBlock> Block(const uint256& prev_hash);
     std::shared_ptr<const CBlock> GoodBlock(const uint256& prev_hash);
     std::shared_ptr<const CBlock> BadBlock(const uint256& prev_hash);
@@ -79,14 +80,39 @@ std::shared_ptr<CBlock> MinerTestingSetup::Block(const uint256& prev_hash)
         pubKey << OP_0 << ToByteVector(witness_program);
     }
 
-    // Make the coinbase transaction with two outputs:
-    // One zero-value one that has a unique pubkey to make sure that blocks at the same height can have a different hash
-    // Another one that has the coinbase reward in a P2WSH with OP_TRUE as witness program to make it easy to spend
+    // Determine true height for prev_hash (BuildChain may fork off non-tip blocks)
+    // and preserve WojakCoin dev-fund outputs (vout[1] LP 8%, vout[2] Dev Vault 2%)
+    // when active. Put the spendable P2WSH OP_TRUE miner reward in vout[0], and a
+    // unique zero-value output at the end so blocks at the same height have unique hashes.
+    const CChainParams& chainparams = Params();
+    m_block_heights.emplace(chainparams.GenesisBlock().GetHash(), 0);
+    int nHeight = 1;
+    auto it = m_block_heights.find(prev_hash);
+    if (it != m_block_heights.end()) {
+        nHeight = it->second + 1;
+    } else {
+        LOCK(cs_main);
+        const CBlockIndex* pindexPrev = LookupBlockIndex(prev_hash);
+        nHeight = pindexPrev ? (pindexPrev->nHeight + 1) : (::ChainActive().Height() + 1);
+    }
+    CAmount nSubsidy = GetBlockSubsidy(nHeight, chainparams.GetConsensus());
+    int nDevFundStart = chainparams.GetDevelopmentFundStartHeight();
+    int nDevFundEnd = chainparams.GetLastDevelopmentFundBlockHeight();
+
     CMutableTransaction txCoinbase(*pblock->vtx[0]);
-    txCoinbase.vout.resize(2);
-    txCoinbase.vout[1].scriptPubKey = pubKey;
-    txCoinbase.vout[1].nValue = txCoinbase.vout[0].nValue;
-    txCoinbase.vout[0].nValue = 0;
+    CScript uniquePubKey = txCoinbase.vout[0].scriptPubKey;
+    txCoinbase.vout.clear();
+    if (nHeight > nDevFundStart && nHeight <= nDevFundEnd) {
+        CAmount nLP = (nSubsidy * 8) / 100;
+        CAmount nDevVault = (nSubsidy * 2) / 100;
+        txCoinbase.vout.emplace_back(nSubsidy - nLP - nDevVault, pubKey);
+        txCoinbase.vout.emplace_back(nLP, chainparams.GetLPIncentiveScriptAtHeight(nHeight));
+        txCoinbase.vout.emplace_back(nDevVault, chainparams.GetDevVaultScriptAtHeight(nHeight));
+    } else {
+        txCoinbase.vout.emplace_back(nSubsidy, pubKey);
+    }
+    txCoinbase.vout.emplace_back(0, uniquePubKey);
+    txCoinbase.vin[0].scriptSig = CScript() << nHeight << OP_0;
     txCoinbase.vin[0].scriptWitness.SetNull();
     pblock->vtx[0] = MakeTransactionRef(std::move(txCoinbase));
 
@@ -104,6 +130,10 @@ std::shared_ptr<CBlock> MinerTestingSetup::FinalizeBlock(std::shared_ptr<CBlock>
         ++(pblock->nNonce);
     }
 
+    auto it = m_block_heights.find(pblock->hashPrevBlock);
+    if (it != m_block_heights.end()) {
+        m_block_heights[pblock->GetHash()] = it->second + 1;
+    }
     return pblock;
 }
 
@@ -253,9 +283,9 @@ BOOST_AUTO_TEST_CASE(mempool_locks_reorg)
         std::vector<CTransactionRef> txs;
         for (int num_txs = 22; num_txs > 0; --num_txs) {
             CMutableTransaction mtx;
-            mtx.vin.push_back(CTxIn{COutPoint{last_mined->vtx[0]->GetHash(), 1}, CScript{}});
+            mtx.vin.push_back(CTxIn{COutPoint{last_mined->vtx[0]->GetHash(), 0}, CScript{}});
             mtx.vin[0].scriptWitness.stack.push_back(V_OP_TRUE);
-            mtx.vout.push_back(last_mined->vtx[0]->vout[1]);
+            mtx.vout.push_back(last_mined->vtx[0]->vout[0]);
             mtx.vout[0].nValue -= 1000;
             txs.push_back(MakeTransactionRef(mtx));
 

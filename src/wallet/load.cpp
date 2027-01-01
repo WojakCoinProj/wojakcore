@@ -34,6 +34,7 @@ bool VerifyWallets(interfaces::Chain& chain)
             chain.initError(strprintf(_("Specified -walletdir \"%s\" is a relative path"), wallet_dir.string()));
             return false;
         }
+        canonical_wallet_dir.remove_trailing_separator();
         gArgs.ForceSetArg("-walletdir", canonical_wallet_dir.string());
     }
 

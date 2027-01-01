@@ -1029,6 +1029,8 @@ static RPCHelpMan decodepsbt()
                                 {
                                     {RPCResult::Type::STR, "pubkey", "The public key and signature that corresponds to it."},
                                 }},
+                                {RPCResult::Type::STR_HEX, "falcon512_pubkey", /* optional */ true, "The 897-byte Falcon-512 public key (WojakCoin proprietary PSBT field)"},
+                                {RPCResult::Type::STR_HEX, "falcon512_sig", /* optional */ true, "The Falcon-512 signature || sighash byte (WojakCoin proprietary PSBT field)"},
                                 {RPCResult::Type::STR, "sighash", /* optional */ true, "The sighash type to be used"},
                                 {RPCResult::Type::OBJ, "redeem_script", /* optional */ true, "",
                                 {
@@ -1178,6 +1180,12 @@ static RPCHelpMan decodepsbt()
                 partial_sigs.pushKV(HexStr(sig.second.first), HexStr(sig.second.second));
             }
             in.pushKV("partial_signatures", partial_sigs);
+        }
+        if (input.falcon_pubkey.IsValid()) {
+            in.pushKV("falcon512_pubkey", HexStr(input.falcon_pubkey));
+        }
+        if (!input.falcon_sig.empty()) {
+            in.pushKV("falcon512_sig", HexStr(input.falcon_sig));
         }
 
         // Sighash

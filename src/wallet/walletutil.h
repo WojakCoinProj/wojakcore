@@ -92,7 +92,7 @@ public:
     SERIALIZE_METHODS(WalletDescriptor, obj)
     {
         std::string descriptor_str;
-        SER_WRITE(obj, descriptor_str = obj.descriptor->ToString());
+        SER_WRITE(obj, descriptor_str = obj.descriptor->ToInternalString());
         READWRITE(descriptor_str, obj.creation_time, obj.next_index, obj.range_start, obj.range_end);
         SER_READ(obj, obj.DeserializeDescriptor(descriptor_str));
     }

@@ -38,6 +38,17 @@ bool HidingSigningProvider::GetKey(const CKeyID& keyid, CKey& key) const
     return m_provider->GetKey(keyid, key);
 }
 
+bool HidingSigningProvider::GetFalconPubKey(const WitnessV2Falcon512& id, CFalconPubKey& pubkey) const
+{
+    return m_provider->GetFalconPubKey(id, pubkey);
+}
+
+bool HidingSigningProvider::GetFalconKey(const WitnessV2Falcon512& id, CFalconKey& key) const
+{
+    if (m_hide_secret) return false;
+    return m_provider->GetFalconKey(id, key);
+}
+
 bool HidingSigningProvider::GetKeyOrigin(const CKeyID& keyid, KeyOriginInfo& info) const
 {
     if (m_hide_origin) return false;
@@ -54,6 +65,8 @@ bool FlatSigningProvider::GetKeyOrigin(const CKeyID& keyid, KeyOriginInfo& info)
     return ret;
 }
 bool FlatSigningProvider::GetKey(const CKeyID& keyid, CKey& key) const { return LookupHelper(keys, keyid, key); }
+bool FlatSigningProvider::GetFalconPubKey(const WitnessV2Falcon512& id, CFalconPubKey& pubkey) const { return LookupHelper(falcon_pubkeys, id, pubkey); }
+bool FlatSigningProvider::GetFalconKey(const WitnessV2Falcon512& id, CFalconKey& key) const { return LookupHelper(falcon_keys, id, key); }
 
 FlatSigningProvider Merge(const FlatSigningProvider& a, const FlatSigningProvider& b)
 {
@@ -66,6 +79,10 @@ FlatSigningProvider Merge(const FlatSigningProvider& a, const FlatSigningProvide
     ret.keys.insert(b.keys.begin(), b.keys.end());
     ret.origins = a.origins;
     ret.origins.insert(b.origins.begin(), b.origins.end());
+    ret.falcon_pubkeys = a.falcon_pubkeys;
+    ret.falcon_pubkeys.insert(b.falcon_pubkeys.begin(), b.falcon_pubkeys.end());
+    ret.falcon_keys = a.falcon_keys;
+    ret.falcon_keys.insert(b.falcon_keys.begin(), b.falcon_keys.end());
     return ret;
 }
 
@@ -131,6 +148,44 @@ bool FillableSigningProvider::GetKey(const CKeyID &address, CKey &keyOut) const
     LOCK(cs_KeyStore);
     KeyMap::const_iterator mi = mapKeys.find(address);
     if (mi != mapKeys.end()) {
+        keyOut = mi->second;
+        return true;
+    }
+    return false;
+}
+
+bool FillableSigningProvider::AddFalconKeyPubKey(const CFalconKey& key, const CFalconPubKey& pubkey)
+{
+    if (!key.IsValid() || !pubkey.IsValid()) return false;
+    LOCK(cs_KeyStore);
+    const WitnessV2Falcon512 id(pubkey);
+    mapFalconKeys[id] = key;
+    mapFalconPubKeys[id] = pubkey;
+    return true;
+}
+
+bool FillableSigningProvider::GetFalconPubKey(const WitnessV2Falcon512& id, CFalconPubKey& pubkeyOut) const
+{
+    LOCK(cs_KeyStore);
+    auto mi = mapFalconPubKeys.find(id);
+    if (mi != mapFalconPubKeys.end()) {
+        pubkeyOut = mi->second;
+        return true;
+    }
+    return false;
+}
+
+bool FillableSigningProvider::HaveFalconKey(const WitnessV2Falcon512& id) const
+{
+    LOCK(cs_KeyStore);
+    return mapFalconKeys.count(id) > 0;
+}
+
+bool FillableSigningProvider::GetFalconKey(const WitnessV2Falcon512& id, CFalconKey& keyOut) const
+{
+    LOCK(cs_KeyStore);
+    auto mi = mapFalconKeys.find(id);
+    if (mi != mapFalconKeys.end()) {
         keyOut = mi->second;
         return true;
     }

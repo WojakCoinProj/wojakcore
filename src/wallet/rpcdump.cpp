@@ -566,6 +566,7 @@ RPCHelpMan importwallet()
         // we don't want for this progress bar showing the import progress. uiInterface.ShowProgress does not have a cancel button.
         pwallet->chain().showProgress(strprintf("%s " + _("Importing...").translated, pwallet->GetDisplayName()), 0, false); // show progress dialog in GUI
         std::vector<std::tuple<CKey, int64_t, bool, std::string>> keys;
+        std::vector<std::tuple<CFalconKey, int64_t, bool, std::string>> falcon_keys;
         std::vector<std::pair<CScript, int64_t>> scripts;
         while (file.good()) {
             pwallet->chain().showProgress("", std::max(1, std::min(50, (int)(((double)file.tellg() / (double)nFilesize) * 100))), false);
@@ -596,6 +597,24 @@ RPCHelpMan importwallet()
                     }
                 }
                 keys.push_back(std::make_tuple(key, nTime, fLabel, strLabel));
+            } else if (vstr[0].rfind("falcon512:", 0) == 0 && IsHex(vstr[0].substr(10))) {
+                std::vector<unsigned char> fbytes = ParseHex(vstr[0].substr(10));
+                CFalconKey fkey;
+                bool ok = fkey.Set(fbytes);
+                memory_cleanse(fbytes.data(), fbytes.size());
+                if (ok) {
+                    int64_t nTime = ParseISO8601DateTime(vstr[1]);
+                    std::string strLabel;
+                    bool fLabel = true;
+                    for (unsigned int nStr = 2; nStr < vstr.size(); nStr++) {
+                        if (vstr[nStr].front() == '#') break;
+                        if (vstr[nStr].substr(0, 6) == "label=") {
+                            strLabel = DecodeDumpString(vstr[nStr].substr(6));
+                            fLabel = true;
+                        }
+                    }
+                    falcon_keys.emplace_back(std::move(fkey), nTime, fLabel, strLabel);
+                }
             } else if(IsHex(vstr[0])) {
                 std::vector<unsigned char> vData(ParseHex(vstr[0]));
                 CScript script = CScript(vData.begin(), vData.end());
@@ -605,7 +624,7 @@ RPCHelpMan importwallet()
         }
         file.close();
         // We now know whether we are importing private keys, so we can error if private keys are disabled
-        if (keys.size() > 0 && pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+        if ((keys.size() > 0 || falcon_keys.size() > 0) && pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
             pwallet->chain().showProgress("", 100, false); // hide progress dialog in GUI
             throw JSONRPCError(RPC_WALLET_ERROR, "Importing wallets is disabled when private keys are disabled");
         }
@@ -635,6 +654,23 @@ RPCHelpMan importwallet()
 
             nTimeBegin = std::min(nTimeBegin, time);
             progress++;
+        }
+        LegacyScriptPubKeyMan* spk_man_f = pwallet->GetLegacyScriptPubKeyMan();
+        for (const auto& ftuple : falcon_keys) {
+            const CFalconKey& fkey = std::get<0>(ftuple);
+            int64_t time = std::get<1>(ftuple);
+            bool has_label = std::get<2>(ftuple);
+            const std::string& label = std::get<3>(ftuple);
+            CFalconPubKey fpk = fkey.GetPubKey();
+            if (!fpk.IsValid() || !spk_man_f || !spk_man_f->AddFalconKeyPubKey(fkey, fpk)) {
+                fGood = false;
+                continue;
+            }
+            WitnessV2Falcon512 fid(fpk);
+            if (has_label) {
+                pwallet->SetAddressBook(fid, label, "receive");
+            }
+            nTimeBegin = std::min(nTimeBegin, time);
         }
         for (const auto& script_pair : scripts) {
             pwallet->chain().showProgress("", std::max(50, std::min(75, (int)((progress / total) * 100) + 50)), false);
@@ -836,6 +872,21 @@ RPCHelpMan dumpwallet()
         if(spk_man.GetCScript(scriptid, script)) {
             file << strprintf("%s %s script=1", HexStr(script), create_time);
             file << strprintf(" # addr=%s\n", address);
+        }
+    }
+    const auto falcon_ids = spk_man.GetFalconKeyIDs();
+    if (!falcon_ids.empty()) {
+        file << "\n# Falcon-512 (Witness v2) secret keys\n";
+        std::string strTime = FormatISO8601DateTime(GetTime());
+        for (const auto& fid : falcon_ids) {
+            CFalconKey fkey;
+            if (spk_man.GetFalconKey(fid, fkey)) {
+                CTxDestination fdest = fid;
+                std::string faddr = EncodeDestination(fdest);
+                const auto* entry = wallet.FindAddressBookEntry(fdest);
+                std::string flabel = entry ? EncodeDumpString(entry->GetLabel()) : "";
+                file << strprintf("falcon512:%s %s label=%s # addr=%s\n", HexStr(fkey), strTime, flabel, faddr);
+            }
         }
     }
     file << "\n";
@@ -1516,7 +1567,7 @@ static UniValue ProcessDescriptorImport(CWallet * const pwallet, const UniValue&
         }
 
         // If the wallet disabled private keys, abort if private keys exist
-        if (pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) && !keys.keys.empty()) {
+        if (pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) && (!keys.keys.empty() || !keys.falcon_keys.empty())) {
             throw JSONRPCError(RPC_WALLET_ERROR, "Cannot import private keys to a wallet with private keys disabled");
         }
 
@@ -1529,7 +1580,7 @@ static UniValue ProcessDescriptorImport(CWallet * const pwallet, const UniValue&
         parsed_desc->ExpandPrivate(0, keys, expand_keys);
 
         // Check if all private keys are provided
-        bool have_all_privkeys = !expand_keys.keys.empty();
+        bool have_all_privkeys = !expand_keys.keys.empty() || !expand_keys.falcon_keys.empty();
         for (const auto& entry : expand_keys.origins) {
             const CKeyID& key_id = entry.first;
             CKey key;
@@ -1541,7 +1592,7 @@ static UniValue ProcessDescriptorImport(CWallet * const pwallet, const UniValue&
 
         // If private keys are enabled, check some things.
         if (!pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
-           if (keys.keys.empty()) {
+           if (keys.keys.empty() && keys.falcon_keys.empty()) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "Cannot import descriptor without private keys to a wallet with private keys enabled");
            }
            if (!have_all_privkeys) {

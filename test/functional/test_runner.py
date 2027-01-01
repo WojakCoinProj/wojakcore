@@ -97,6 +97,9 @@ BASE_SCRIPTS = [
     'rpc_fundrawtransaction.py',
     'rpc_fundrawtransaction.py --descriptors',
     'p2p_compactblocks.py',
+    'feature_falcon512.py',
+    'feature_falcon512_psbt_descriptors.py',
+    'feature_falcon512_activation_compat.py',
     'feature_segwit.py --legacy-wallet',
     # vv Tests less than 2m vv
     'wallet_basic.py',
@@ -437,7 +440,7 @@ def run_tests(*, test_list, src_dir, build_dir, tmpdir, jobs=1, enable_coverage=
     # Warn if bitcoind is already running
     try:
         # pgrep exits with code zero when one or more matching processes found
-        if subprocess.run(["pgrep", "-x", "bitcoind"], stdout=subprocess.DEVNULL).returncode == 0:
+        if subprocess.run(["pgrep", "-x", "wojakcoind"], stdout=subprocess.DEVNULL).returncode == 0:
             print("%sWARNING!%s There is already a bitcoind process running on this system. Tests may fail unexpectedly due to resource contention!" % (BOLD[1], BOLD[0]))
     except OSError:
         # pgrep not supported

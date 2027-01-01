@@ -126,10 +126,11 @@ class WalletBackupTest(BitcoinTestFramework):
         self.nodes[3].generate(100)
         self.sync_blocks()
 
-        assert_equal(self.nodes[0].getbalance(), 50)
-        assert_equal(self.nodes[1].getbalance(), 50)
-        assert_equal(self.nodes[2].getbalance(), 50)
-        assert_equal(self.nodes[3].getbalance(), 0)
+        # WojakCoin: blocks 1..5 pay 100 WJK, blocks 6+ pay 90 WJK (10% dev fund), maturity=20
+        assert_equal(self.nodes[0].getbalance(), 100)
+        assert_equal(self.nodes[1].getbalance(), 100)
+        assert_equal(self.nodes[2].getbalance(), 100)
+        assert_equal(self.nodes[3].getbalance(), 2 * 100 + 78 * 90)
 
         self.log.info("Creating transactions")
         # Five rounds of sending each other transactions.
@@ -163,7 +164,7 @@ class WalletBackupTest(BitcoinTestFramework):
 
         # At this point, there are 214 blocks (103 for setup, then 10 rounds, then 101.)
         # 114 are mature, so the sum of all wallets should be 114 * 50 = 5700.
-        assert_equal(total, 5700)
+        assert_equal(total, 5 * 100 + 144 * 90 + 45 * 45)  # WojakCoin: 194 mature blocks (h=1..194) = 15485
 
         ##
         # Test restoring spender wallets from backups

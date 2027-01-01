@@ -6,6 +6,7 @@
 #ifndef BITCOIN_SCRIPT_SIGNINGPROVIDER_H
 #define BITCOIN_SCRIPT_SIGNINGPROVIDER_H
 
+#include <crypto/falcon512.h>
 #include <key.h>
 #include <pubkey.h>
 #include <script/script.h>
@@ -24,6 +25,9 @@ public:
     virtual bool GetPubKey(const CKeyID &address, CPubKey& pubkey) const { return false; }
     virtual bool GetKey(const CKeyID &address, CKey& key) const { return false; }
     virtual bool HaveKey(const CKeyID &address) const { return false; }
+    virtual bool GetFalconPubKey(const WitnessV2Falcon512& id, CFalconPubKey& pubkey) const { return false; }
+    virtual bool GetFalconKey(const WitnessV2Falcon512& id, CFalconKey& key) const { return false; }
+    virtual bool HaveFalconKey(const WitnessV2Falcon512& id) const { return false; }
     virtual bool GetKeyOrigin(const CKeyID& keyid, KeyOriginInfo& info) const { return false; }
 };
 
@@ -41,6 +45,9 @@ public:
     bool GetCScript(const CScriptID& scriptid, CScript& script) const override;
     bool GetPubKey(const CKeyID& keyid, CPubKey& pubkey) const override;
     bool GetKey(const CKeyID& keyid, CKey& key) const override;
+    bool GetFalconPubKey(const WitnessV2Falcon512& id, CFalconPubKey& pubkey) const override;
+    bool GetFalconKey(const WitnessV2Falcon512& id, CFalconKey& key) const override;
+    bool HaveFalconKey(const WitnessV2Falcon512& id) const override { return !m_hide_secret && m_provider->HaveFalconKey(id); }
     bool GetKeyOrigin(const CKeyID& keyid, KeyOriginInfo& info) const override;
 };
 
@@ -50,11 +57,16 @@ struct FlatSigningProvider final : public SigningProvider
     std::map<CKeyID, CPubKey> pubkeys;
     std::map<CKeyID, std::pair<CPubKey, KeyOriginInfo>> origins;
     std::map<CKeyID, CKey> keys;
+    std::map<WitnessV2Falcon512, CFalconPubKey> falcon_pubkeys;
+    std::map<WitnessV2Falcon512, CFalconKey> falcon_keys;
 
     bool GetCScript(const CScriptID& scriptid, CScript& script) const override;
     bool GetPubKey(const CKeyID& keyid, CPubKey& pubkey) const override;
     bool GetKeyOrigin(const CKeyID& keyid, KeyOriginInfo& info) const override;
     bool GetKey(const CKeyID& keyid, CKey& key) const override;
+    bool GetFalconPubKey(const WitnessV2Falcon512& id, CFalconPubKey& pubkey) const override;
+    bool GetFalconKey(const WitnessV2Falcon512& id, CFalconKey& key) const override;
+    bool HaveFalconKey(const WitnessV2Falcon512& id) const override { return falcon_keys.count(id) > 0; }
 };
 
 FlatSigningProvider Merge(const FlatSigningProvider& a, const FlatSigningProvider& b);
@@ -72,6 +84,10 @@ protected:
      * encrypted store.
      */
     KeyMap mapKeys GUARDED_BY(cs_KeyStore);
+    using FalconKeyMap = std::map<WitnessV2Falcon512, CFalconKey>;
+    using FalconPubKeyMap = std::map<WitnessV2Falcon512, CFalconPubKey>;
+    FalconKeyMap mapFalconKeys GUARDED_BY(cs_KeyStore);
+    FalconPubKeyMap mapFalconPubKeys GUARDED_BY(cs_KeyStore);
 
     /**
      * Map of script id to scripts known by the signing provider.
@@ -126,6 +142,11 @@ public:
     virtual bool HaveKey(const CKeyID &address) const override;
     virtual std::set<CKeyID> GetKeys() const;
     virtual bool GetKey(const CKeyID &address, CKey &keyOut) const override;
+    virtual bool AddFalconKeyPubKey(const CFalconKey& key, const CFalconPubKey& pubkey);
+    virtual bool AddFalconKey(const CFalconKey& key) { return AddFalconKeyPubKey(key, key.GetPubKey()); }
+    virtual bool GetFalconPubKey(const WitnessV2Falcon512& id, CFalconPubKey& pubkeyOut) const override;
+    virtual bool HaveFalconKey(const WitnessV2Falcon512& id) const override;
+    virtual bool GetFalconKey(const WitnessV2Falcon512& id, CFalconKey& keyOut) const override;
     virtual bool AddCScript(const CScript& redeemScript);
     virtual bool HaveCScript(const CScriptID &hash) const override;
     virtual std::set<CScriptID> GetCScripts() const;
