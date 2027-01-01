@@ -50,6 +50,11 @@ FUZZ_TARGETS = \
   test/fuzz/descriptor_parse \
   test/fuzz/diskblockindex_deserialize \
   test/fuzz/eval_script \
+  test/fuzz/falcon512_descriptor \
+  test/fuzz/falcon512_psbt \
+  test/fuzz/falcon512_script \
+  test/fuzz/falcon512_signmessage \
+  test/fuzz/falcon512_verify \
   test/fuzz/fee_rate \
   test/fuzz/fee_rate_deserialize \
   test/fuzz/fees \
@@ -614,6 +619,36 @@ test_fuzz_eval_script_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 test_fuzz_eval_script_LDADD = $(FUZZ_SUITE_LD_COMMON)
 test_fuzz_eval_script_LDFLAGS = $(FUZZ_SUITE_LDFLAGS_COMMON)
 test_fuzz_eval_script_SOURCES = test/fuzz/eval_script.cpp
+
+test_fuzz_falcon512_descriptor_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
+test_fuzz_falcon512_descriptor_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_falcon512_descriptor_LDADD = $(FUZZ_SUITE_LD_COMMON)
+test_fuzz_falcon512_descriptor_LDFLAGS = $(FUZZ_SUITE_LDFLAGS_COMMON)
+test_fuzz_falcon512_descriptor_SOURCES = test/fuzz/falcon512_descriptor.cpp
+
+test_fuzz_falcon512_psbt_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
+test_fuzz_falcon512_psbt_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_falcon512_psbt_LDADD = $(FUZZ_SUITE_LD_COMMON)
+test_fuzz_falcon512_psbt_LDFLAGS = $(FUZZ_SUITE_LDFLAGS_COMMON)
+test_fuzz_falcon512_psbt_SOURCES = test/fuzz/falcon512_psbt.cpp
+
+test_fuzz_falcon512_script_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
+test_fuzz_falcon512_script_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_falcon512_script_LDADD = $(FUZZ_SUITE_LD_COMMON)
+test_fuzz_falcon512_script_LDFLAGS = $(FUZZ_SUITE_LDFLAGS_COMMON)
+test_fuzz_falcon512_script_SOURCES = test/fuzz/falcon512_script.cpp
+
+test_fuzz_falcon512_signmessage_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
+test_fuzz_falcon512_signmessage_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_falcon512_signmessage_LDADD = $(FUZZ_SUITE_LD_COMMON)
+test_fuzz_falcon512_signmessage_LDFLAGS = $(FUZZ_SUITE_LDFLAGS_COMMON)
+test_fuzz_falcon512_signmessage_SOURCES = test/fuzz/falcon512_signmessage.cpp
+
+test_fuzz_falcon512_verify_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
+test_fuzz_falcon512_verify_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_falcon512_verify_LDADD = $(FUZZ_SUITE_LD_COMMON)
+test_fuzz_falcon512_verify_LDFLAGS = $(FUZZ_SUITE_LDFLAGS_COMMON)
+test_fuzz_falcon512_verify_SOURCES = test/fuzz/falcon512_verify.cpp
 
 test_fuzz_fee_rate_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
 test_fuzz_fee_rate_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
