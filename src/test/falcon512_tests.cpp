@@ -22,7 +22,14 @@
 #include <script/script_error.h>
 #include <script/sign.h>
 #include <script/signingprovider.h>
+#include <key.h>
+#include <policy/policy.h>
+#include <psbt.h>
+#include <script/descriptor.h>
 #include <script/standard.h>
+#include <streams.h>
+#include <util/message.h>
+#include <util/strencodings.h>
 #include <test/util/setup_common.h>
 #include <util/strencodings.h>
 #include <util/system.h>
@@ -692,6 +699,320 @@ BOOST_AUTO_TEST_CASE(falcon512_mixed_ecdsa_sigops_sigcache_descriptors)
     auto d_raw_falcon = Parse("raw(" + HexStr(spk2) + ")", dummy_provider, desc_err);
     BOOST_REQUIRE(d_raw_falcon);
     BOOST_CHECK(d_raw_falcon->GetOutputType() == OutputType::FALCON512);
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_deterministic_keygen)
+{
+    std::array<unsigned char, 32> seed1{};
+    std::array<unsigned char, 32> seed2{};
+    seed1.fill(0x42);
+    seed2.fill(0x43);
+
+    CFalconKey k1a, k1b, k2;
+    BOOST_REQUIRE(k1a.DeriveFromSeed32(seed1));
+    BOOST_REQUIRE(k1b.DeriveFromSeed32(seed1));
+    BOOST_REQUIRE(k2.DeriveFromSeed32(seed2));
+
+    BOOST_CHECK(k1a.GetPubKey() == k1b.GetPubKey());
+    BOOST_CHECK(std::equal(k1a.begin(), k1a.end(), k1b.begin()));
+    BOOST_CHECK(k1a.GetPubKey() != k2.GetPubKey());
+
+    // Wrong seed lengths rejected
+    std::array<unsigned char, 16> short_seed{};
+    CFalconKey bad;
+    BOOST_CHECK(!bad.DeriveFromSeed32(short_seed));
+    BOOST_CHECK(!bad.MakeDeterministicKey(short_seed));
+
+    // Deterministic key signs and verifies normally
+    uint256 msg = uint256S("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    std::vector<unsigned char> sig;
+    BOOST_REQUIRE(k1a.Sign(msg, sig));
+    BOOST_CHECK(k1b.GetPubKey().Verify(msg, sig));
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_fee_size_estimation)
+{
+    CFalconKey key;
+    BOOST_REQUIRE(key.MakeNewKey());
+    CFalconPubKey pk = key.GetPubKey();
+    WitnessV2Falcon512 dest(pk);
+
+    // Measure 200 real Falcon-512 signatures vs dummy size (FALCON512_MAX_SIG_SIZE + 1 = 753)
+    size_t min_sig = 99999, max_sig = 0, total_sig = 0;
+    constexpr int N = 200;
+    for (int i = 0; i < N; ++i) {
+        uint256 h = Hash(Span<const unsigned char>(reinterpret_cast<const unsigned char*>(&i), sizeof(i)));
+        std::vector<unsigned char> sig;
+        BOOST_REQUIRE(key.Sign(h, sig));
+        min_sig = std::min(min_sig, sig.size());
+        max_sig = std::max(max_sig, sig.size());
+        total_sig += sig.size();
+    }
+    const double avg_sig = static_cast<double>(total_sig) / N;
+    BOOST_CHECK_LE(max_sig, FALCON512_MAX_SIG_SIZE);
+    BOOST_CHECK_GE(min_sig, FALCON512_MIN_SIG_SIZE);
+
+    // DummySignatureCreator must never underpay (dummy sig == FALCON512_MAX_SIG_SIZE + 1)
+    FlatSigningProvider empty_provider;
+    std::vector<unsigned char> dummy_sig;
+    CFalconPubKey dummy_pk;
+    BOOST_REQUIRE(DUMMY_SIGNATURE_CREATOR.CreateFalconSig(empty_provider, dummy_sig, dest, dummy_pk));
+    BOOST_CHECK_EQUAL(dummy_sig.size(), FALCON512_MAX_SIG_SIZE + 1);
+    BOOST_CHECK_EQUAL(dummy_pk.size(), FALCON512_PUBKEY_SIZE);
+
+    // Over-estimation on a full Falcon-512 input (~430 vbytes actual vs ~454 vbytes dummy) is tight (< 7%)
+    const double actual_vbytes = 41.0 + (avg_sig + 1.0 + FALCON512_PUBKEY_SIZE + 6.0) / 4.0;
+    const double dummy_vbytes = 41.0 + (dummy_sig.size() + dummy_pk.size() + 6.0) / 4.0;
+    const double overestimate_pct = (dummy_vbytes - actual_vbytes) / actual_vbytes * 100.0;
+    BOOST_CHECK_GT(overestimate_pct, 0.0);
+    BOOST_CHECK_LT(overestimate_pct, 7.0);
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_psbt_roundtrip_and_tamper)
+{
+    CFalconKey key;
+    BOOST_REQUIRE(key.MakeNewKey());
+    CFalconPubKey pk = key.GetPubKey();
+    WitnessV2Falcon512 dest(pk);
+    CScript spk = GetScriptForDestination(dest);
+
+    CTxOut prevout(10 * COIN, spk);
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    mtx.vin.resize(1);
+    mtx.vin[0].prevout = COutPoint(uint256S("2222222222222222222222222222222222222222222222222222222222222222"), 0);
+    mtx.vout.resize(1);
+    mtx.vout[0] = CTxOut(9 * COIN, spk);
+
+    // Build real signature
+    PrecomputedTransactionData txdata;
+    txdata.Init(mtx, {prevout});
+    uint256 sighash;
+    BOOST_REQUIRE(SignatureHashFalcon512(sighash, mtx, 0, SIGHASH_ALL, txdata));
+    std::vector<unsigned char> sig;
+    BOOST_REQUIRE(key.Sign(sighash, sig));
+    sig.push_back(SIGHASH_ALL);
+
+    // 1. Serialize & unserialize PSBT with WojakCoin proprietary fields + unrelated 0xFC unknown key
+    PartiallySignedTransaction psbt_pk(mtx);
+    psbt_pk.inputs[0].witness_utxo = prevout;
+    psbt_pk.inputs[0].falcon_pubkey = pk;
+    std::vector<unsigned char> other_prop_key = {0xFC, 0x04, 't', 'e', 's', 't', 0x01};
+    std::vector<unsigned char> other_prop_val = {0xDE, 0xAD, 0xBE, 0xEF};
+    psbt_pk.inputs[0].unknown[other_prop_key] = other_prop_val;
+
+    PartiallySignedTransaction psbt_sig(mtx);
+    psbt_sig.inputs[0].witness_utxo = prevout;
+    psbt_sig.inputs[0].falcon_sig = sig;
+
+    // Round-trip both through binary serialization
+    CDataStream ss1(SER_NETWORK, PROTOCOL_VERSION);
+    ss1 << psbt_pk;
+    PartiallySignedTransaction psbt_pk2;
+    ss1 >> psbt_pk2;
+    BOOST_CHECK(psbt_pk2.inputs[0].falcon_pubkey == pk);
+    BOOST_CHECK(psbt_pk2.inputs[0].falcon_sig.empty());
+    BOOST_CHECK(psbt_pk2.inputs[0].unknown.at(other_prop_key) == other_prop_val);
+
+    CDataStream ss2(SER_NETWORK, PROTOCOL_VERSION);
+    ss2 << psbt_sig;
+    PartiallySignedTransaction psbt_sig2;
+    ss2 >> psbt_sig2;
+    BOOST_CHECK(!psbt_sig2.inputs[0].falcon_pubkey.IsValid());
+    BOOST_CHECK(psbt_sig2.inputs[0].falcon_sig == sig);
+
+    // 2. Merge (combinepsbt) and finalize valid PSBT with DUMMY_SIGNING_PROVIDER
+    BOOST_REQUIRE(psbt_pk2.Merge(psbt_sig2));
+    BOOST_CHECK(psbt_pk2.inputs[0].falcon_pubkey == pk);
+    BOOST_CHECK(psbt_pk2.inputs[0].falcon_sig == sig);
+
+    PartiallySignedTransaction psbt_tampered = psbt_pk2;
+    BOOST_CHECK(FinalizePSBT(psbt_pk2));
+    BOOST_CHECK(PSBTInputSigned(psbt_pk2.inputs[0]));
+    BOOST_CHECK_EQUAL(psbt_pk2.inputs[0].final_script_witness.stack.size(), 2U);
+    BOOST_CHECK(!psbt_pk2.inputs[0].falcon_pubkey.IsValid());
+    BOOST_CHECK(psbt_pk2.inputs[0].falcon_sig.empty());
+
+    // 3. Tampered signature (1-bit flip) MUST be rejected at FinalizePSBT
+    psbt_tampered.inputs[0].falcon_sig[25] ^= 0x01;
+    BOOST_CHECK(!FinalizePSBT(psbt_tampered));
+    BOOST_CHECK(!PSBTInputSigned(psbt_tampered.inputs[0]));
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_descriptors)
+{
+    CFalconKey fkey;
+    BOOST_REQUIRE(fkey.MakeNewKey());
+    CFalconPubKey fpk = fkey.GetPubKey();
+    WitnessV2Falcon512 dest(fpk);
+    CScript expected_spk = GetScriptForDestination(dest);
+
+    // 1. Static pubkey descriptor
+    {
+        std::string raw = "falcon512(" + HexStr(fpk) + ")";
+        FlatSigningProvider prov;
+        std::string err;
+        auto desc = Parse(raw, prov, err, false);
+        BOOST_REQUIRE(desc != nullptr);
+        BOOST_CHECK(!desc->IsRange());
+        BOOST_CHECK(desc->IsSolvable());
+        BOOST_CHECK(desc->IsSingleType());
+        BOOST_CHECK(desc->GetOutputType() == OutputType::FALCON512);
+        std::vector<CScript> scripts;
+        FlatSigningProvider out;
+        BOOST_REQUIRE(desc->Expand(0, prov, scripts, out));
+        BOOST_REQUIRE_EQUAL(scripts.size(), 1U);
+        BOOST_CHECK(scripts[0] == expected_spk);
+        CFalconPubKey got_pk;
+        BOOST_CHECK(out.GetFalconPubKey(dest, got_pk) && got_pk == fpk);
+
+        // InferDescriptor returns falcon512(<hex pk>)#checksum
+        auto inferred = InferDescriptor(expected_spk, out);
+        BOOST_REQUIRE(inferred != nullptr);
+        BOOST_CHECK_EQUAL(inferred->ToString(), desc->ToString());
+    }
+
+    // 2. Static secret key descriptor
+    {
+        std::string raw = "falcon512(" + HexStr(fkey) + ")";
+        FlatSigningProvider prov;
+        std::string err;
+        auto desc = Parse(raw, prov, err, false);
+        BOOST_REQUIRE(desc != nullptr);
+        BOOST_CHECK(prov.HaveFalconKey(dest));
+        std::string priv_str;
+        BOOST_REQUIRE(desc->ToPrivateString(prov, priv_str));
+        BOOST_CHECK(priv_str.rfind("falcon512(" + HexStr(fkey) + ")#", 0) == 0);
+        // Public ToString must NOT leak secret key
+        BOOST_CHECK(desc->ToString().rfind("falcon512(" + HexStr(fpk) + ")#", 0) == 0);
+    }
+
+    // 3. Ranged BIP32 deterministic Falcon-512 descriptor + DescriptorCache round-trip
+    {
+        CKey seed_key;
+        seed_key.MakeNewKey(true);
+        CExtKey master;
+        master.SetSeed(seed_key.begin(), seed_key.size());
+        std::string raw = "falcon512(" + EncodeExtKey(master) + "/512'/0'/0'/0/*)";
+        FlatSigningProvider prov;
+        std::string err;
+        auto desc = Parse(raw, prov, err, false);
+        BOOST_REQUIRE(desc != nullptr);
+        BOOST_CHECK(desc->IsRange());
+        BOOST_CHECK(desc->GetOutputType() == OutputType::FALCON512);
+
+        DescriptorCache cache;
+        std::vector<CScript> s0, s1, s0_cached;
+        FlatSigningProvider out0, out1, out0_cached, out0_priv;
+        BOOST_REQUIRE(desc->Expand(0, prov, s0, out0, &cache));
+        BOOST_REQUIRE(desc->Expand(1, prov, s1, out1, &cache));
+        BOOST_CHECK(s0[0] != s1[0]);
+
+        // ExpandFromCache works with empty provider (simulating locked wallet)
+        BOOST_REQUIRE(desc->ExpandFromCache(0, cache, s0_cached, out0_cached));
+        BOOST_CHECK(s0_cached[0] == s0[0]);
+
+        // ExpandPrivate derives the matching CFalconKey
+        desc->ExpandPrivate(0, prov, out0_priv);
+        CTxDestination d0;
+        BOOST_REQUIRE(ExtractDestination(s0[0], d0));
+        const auto* fdest0 = boost::get<WitnessV2Falcon512>(&d0);
+        BOOST_REQUIRE(fdest0 != nullptr);
+        CFalconKey derived_sk;
+        BOOST_REQUIRE(out0_priv.GetFalconKey(*fdest0, derived_sk));
+        BOOST_CHECK(WitnessV2Falcon512(derived_sk.GetPubKey()) == *fdest0);
+    }
+
+    // 4. Nested sh(falcon512(...)) and wsh(falcon512(...)) must be rejected
+    {
+        FlatSigningProvider prov;
+        std::string err;
+        BOOST_CHECK(Parse("sh(falcon512(" + HexStr(fpk) + "))", prov, err, false) == nullptr);
+        BOOST_CHECK(Parse("wsh(falcon512(" + HexStr(fpk) + "))", prov, err, false) == nullptr);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_dust_and_signmessage)
+{
+    CFalconKey key, other_key;
+    BOOST_REQUIRE(key.MakeNewKey());
+    BOOST_REQUIRE(other_key.MakeNewKey());
+    CFalconPubKey pk = key.GetPubKey();
+    WitnessV2Falcon512 dest(pk);
+    CScript spk = GetScriptForDestination(dest);
+
+    // Dust threshold for Falcon-512 output at default 3000 sat/kvB:
+    // 43B output + 41B input non-witness + 1560/4 (390) witness vbytes = 474 vB -> 1422 satoshis
+    CTxOut falcon_out(1000, spk);
+    CAmount falcon_dust = GetDustThreshold(falcon_out, CFeeRate(DUST_RELAY_TX_FEE));
+    BOOST_CHECK_EQUAL(falcon_dust, 1422);
+
+    // MessageSignFalcon & MessageVerify round-trip
+    std::string addr = EncodeDestination(dest);
+    std::string other_addr = EncodeDestination(WitnessV2Falcon512(other_key.GetPubKey()));
+    std::string sig;
+    BOOST_REQUIRE(MessageSignFalcon(key, "WojakCoin Quantum Safe!", sig));
+    BOOST_CHECK(MessageVerify(addr, sig, "WojakCoin Quantum Safe!") == MessageVerificationResult::OK);
+    BOOST_CHECK(MessageVerify(addr, sig, "Wrong message") == MessageVerificationResult::ERR_NOT_SIGNED);
+    BOOST_CHECK(MessageVerify(other_addr, sig, "WojakCoin Quantum Safe!") == MessageVerificationResult::ERR_NOT_SIGNED);
+
+    // Cross-format non-confusion: Falcon WF2 signature must fail for legacy ECDSA address,
+    // and ECDSA 65-byte compact signature must fail for Falcon-512 address.
+    CKey ecdsa_key;
+    ecdsa_key.MakeNewKey(true);
+    std::string ecdsa_addr = EncodeDestination(PKHash(ecdsa_key.GetPubKey()));
+    std::string ecdsa_sig;
+    BOOST_REQUIRE(MessageSign(ecdsa_key, "WojakCoin Quantum Safe!", ecdsa_sig));
+    BOOST_CHECK(MessageVerify(ecdsa_addr, ecdsa_sig, "WojakCoin Quantum Safe!") == MessageVerificationResult::OK);
+    BOOST_CHECK(MessageVerify(ecdsa_addr, sig, "WojakCoin Quantum Safe!") != MessageVerificationResult::OK);
+    BOOST_CHECK(MessageVerify(addr, ecdsa_sig, "WojakCoin Quantum Safe!") != MessageVerificationResult::OK);
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_psbt_bounds_dos)
+{
+    // Verify PSBTInput::Unserialize rejects oversized/invalid CompactSize lengths for
+    // proprietary Falcon-512 pubkey and signature fields without allocating huge buffers.
+    auto make_bad_input = [](uint8_t subtype, uint64_t claimed_len) {
+        CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+        ss << MakeWojakPSBTProprietaryKey(subtype);
+        WriteCompactSize(ss, claimed_len);
+        // Only write 4 dummy bytes (stream doesn't even contain claimed_len bytes)
+        unsigned char dummy[4] = {0, 0, 0, 0};
+        ss.write(reinterpret_cast<const char*>(dummy), sizeof(dummy));
+        ss << uint8_t{0x00}; // separator
+        return ss;
+    };
+
+    // Huge pubkey length (10 MB) -> immediate size error, no allocation
+    {
+        CDataStream ss = make_bad_input(PSBT_WOJAK_IN_FALCON512_PUBKEY, 10000000);
+        PSBTInput in;
+        BOOST_CHECK_THROW(ss >> in, std::ios_base::failure);
+    }
+    // Wrong pubkey length (896 bytes)
+    {
+        CDataStream ss = make_bad_input(PSBT_WOJAK_IN_FALCON512_PUBKEY, FALCON512_PUBKEY_SIZE - 1);
+        PSBTInput in;
+        BOOST_CHECK_THROW(ss >> in, std::ios_base::failure);
+    }
+    // Huge signature length (10 MB) -> immediate size error, no allocation
+    {
+        CDataStream ss = make_bad_input(PSBT_WOJAK_IN_FALCON512_SIG, 10000000);
+        PSBTInput in;
+        BOOST_CHECK_THROW(ss >> in, std::ios_base::failure);
+    }
+    // Too-short signature length (10 bytes)
+    {
+        CDataStream ss = make_bad_input(PSBT_WOJAK_IN_FALCON512_SIG, 10);
+        PSBTInput in;
+        BOOST_CHECK_THROW(ss >> in, std::ios_base::failure);
+    }
+    // Too-long signature length (FALCON512_MAX_SIG_SIZE + 2)
+    {
+        CDataStream ss = make_bad_input(PSBT_WOJAK_IN_FALCON512_SIG, FALCON512_MAX_SIG_SIZE + 2);
+        PSBTInput in;
+        BOOST_CHECK_THROW(ss >> in, std::ios_base::failure);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

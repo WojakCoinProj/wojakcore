@@ -91,28 +91,74 @@ Because Witness v2 Falcon-512 requires SegWit witness serialization and coinbase
 3. **Block explorers & indexers (DedooExplorer, mempool.wojakcoin.cash, wojak-indexer):** Upgrade nodes and ensure witness serialization + Bech32m `wj1z...` address decoding are supported.
 4. **Electrum servers:** Upgrade backing `wojakcoind` nodes before `288200`.
 
+## Dust Threshold & Fee Estimation
+
+- **Dummy signature size:** `DUMMY_SIGNATURE_CREATOR` produces a worst-case **753-byte** dummy signature (`752B max sig + 1B hashtype`) paired with the 897-byte public key, ensuring coin selection and fee estimation never underpay.
+- **Dust threshold (`GetDustThreshold`):** A Witness v2 Falcon-512 input witness is ~1,560 bytes (`1B stack count + 3B len + ~656B sig||hashtype + 3B len + 897B pubkey`), giving `1560 / 4 = 390` witness vbytes + 41 input base bytes + 43 output bytes = **474 vbytes**. At the default `DUST_RELAY_TX_FEE` of `3,000 sat/kvB`, the dust threshold is **1,422 satoshis** (vs. 294 satoshis for P2WPKH).
+
+## PSBT Support (BIP 174 Proprietary Fields)
+
+Falcon-512 inputs are supported end-to-end across `createpsbt`, `utxoupdatepsbt`, `walletcreatefundedpsbt`, `walletprocesspsbt`, `combinepsbt`, `finalizepsbt`, `decodepsbt`, and `analyzepsbt`.
+
+- **Proprietary input key format (`PSBT_IN_PROPRIETARY = 0xFC`):**
+  `<0xFC> <0x05 "wojak"> <subtype>`
+  - Subtype `0x01` (`PSBT_WOJAK_IN_FALCON512_PUBKEY`): value is the exact **897-byte** `CFalconPubKey`.
+  - Subtype `0x02` (`PSBT_WOJAK_IN_FALCON512_SIG`): value is `<falcon512_sig || sighash_type>` (**43–753 bytes**).
+- **Parsing & validation:** `PSBTInput::Unserialize` bounds-checks `CompactSize` lengths against `897` and `43..753` before allocating buffers (preventing oversized-field DoS) and rejects duplicate keys or invalid pubkeys. `ProduceSignature` verifies any pre-existing PSBT Falcon-512 signature against the full `PrecomputedTransactionData` (all spent UTXOs) before finalizing and rejects tampered signatures.
+- **RPC visibility:** `decodepsbt` exposes `falcon512_pubkey` and `falcon512_sig` on inputs; `analyzepsbt` transitions unsigned Falcon-512 inputs to `next: "signer"`.
+
+## Descriptor Wallets & Deterministic Key Derivation
+
+SQLite descriptor wallets (`createwallet ... descriptors=true`) natively support Falcon-512 via the `falcon512(...)` top-level descriptor (nested `sh(falcon512(...))` and `wsh(falcon512(...))` are rejected).
+
+- **Descriptor forms:**
+  - Static watch-only public key: `falcon512(<897-byte hex pubkey>)`
+  - Static secret key: `falcon512(<1281-byte hex secret key>)`
+  - Ranged deterministic BIP32 descriptor: `falcon512(<xprv|xpub>/512'/0'/0'/0/*)` (mainnet external), `.../1/*` (change), and `512'/1'/0'/...` on testnet/regtest.
+- **Deterministic keygen:** For each derived 32-byte BIP32 child private key `k`, the wallet computes `HMAC-SHA512("WojakCoin/Falcon512KeyGen", k)`, takes the first **48 bytes** as the seed to SHAKE256, and runs PQClean's deterministic Falcon-512 keygen.
+  - **Security note:** Because the Falcon-512 keypair is derived from the BIP32 child private key, anyone who learns that child ECDSA private key (or the master `xprv`) can derive the corresponding Falcon-512 secret key. Generated descriptor wallets isolate Falcon-512 under its own hardened purpose branch (`m/512'/...`), completely disjoint from ECDSA branches (`m/44'`, `m/49'`, `m/84'`), so no child key is ever shared with ECDSA.
+- **Lookahead & locked derivation:** Falcon-512 descriptors cap default keypool lookahead at **50** keys and persist derived public keys in SQLite under `walletdescriptorfalconcache`, allowing locked encrypted descriptor wallets to serve `getnewaddress` and `getrawchangeaddress` without unlocking. Static Falcon secret keys in descriptor wallets are stored under `walletdescriptorfalconkey` (plaintext) or `walletdescriptorfalconckey` (AES-256-CBC encrypted, with plaintext records erased on `encryptwallet`).
+- **RPCs:** `listdescriptors [private]`, `importdescriptors`, `getdescriptorinfo`, `deriveaddresses`, and `scantxoutset` all support `falcon512(...)` descriptors, including watch-only descriptor wallets.
+
+## Message Signing (`signmessage` / `verifymessage`)
+
+Falcon-512 addresses (`wj1z...` / `twj1z...` / `wjrt1z...`) support `signmessage` (in both legacy and descriptor wallets) and `verifymessage`:
+- **Format:** `Base64("WF2" || 897-byte pubkey || Falcon-512 signature over MessageHash(message))` (942–1,652 raw bytes).
+- **Non-confusion:** `MessageVerify` dispatches strictly on destination type. Legacy ECDSA `PKHash` addresses require 65-byte compact recoverable signatures, while Falcon-512 addresses require the `"WF2"` header, matching `SHA256(pubkey)`, and a valid canonical Falcon-512 signature.
+
+## Change Handling (`TransactionChangeType`)
+
+Under `CHANGE_AUTO` (default):
+- Sending to any Witness v2 Falcon-512 destination selects `OutputType::FALCON512` change whenever Falcon-512 is active on the chain and an internal Falcon-512 `ScriptPubKeyMan` exists (so quantum-resistant spends do not downgrade change to ECDSA).
+- Specialized Falcon-only descriptor wallets (e.g., restored from `falcon512(...)` descriptors alone) automatically fall back to their active internal Falcon-512 descriptor even when sending to legacy or Bech32 recipients.
+- All paths respect `CWallet::SanitizeOutputType`, preventing pre-activation Falcon-512 or SegWit change on mainnet prior to block `288200`.
+
 ## Wallet & RPC Usage (Testnet / Regtest)
 
 ```bash
-# Generate a new Falcon-512 Bech32m address
+# Generate a new Falcon-512 Bech32m address (legacy or descriptor wallet)
 wojakcoin-cli -regtest getnewaddress "pq-vault" "falcon512"
+wojakcoin-cli -regtest getrawchangeaddress "falcon512"
 
-# Inspect address details (witness_version: 2, 897-byte pubkey)
+# Inspect address details (witness_version: 2, 897-byte pubkey, falcon512(...) descriptor)
 wojakcoin-cli -regtest validateaddress <wjrt1z...>
 wojakcoin-cli -regtest getaddressinfo <wjrt1z...>
 
-# Send to / spend from Falcon-512 addresses transparently
+# Send, sign messages, and export/import
 wojakcoin-cli -regtest sendtoaddress <wjrt1z...> 10.0
+wojakcoin-cli -regtest signmessage <wjrt1z...> "hello quantum world"
+wojakcoin-cli -regtest verifymessage <wjrt1z...> "<base64_WF2_sig>" "hello quantum world"
+wojakcoin-cli -regtest listdescriptors true
 ```
 
-Encrypted wallets (`encryptwallet` / `walletpassphrase`) encrypt and store Falcon-512 secret keys in the wallet database under `falconckey` using AES-256-CBC (`EncryptSecret` / `DecryptSecret`), and plaintext wallets store them under `falconkey`.
+Legacy encrypted wallets store Falcon-512 secret keys under `falconckey` (plaintext: `falconkey`) and support `dumpwallet` / `importwallet` using `falcon512:<2562-hex-char-secret-key>` lines.
 
 ### Canonical Signature Encoding
 - Falcon-512 signatures must use the **canonical unpadded compressed encoding** (`header 0x39 || 40-byte nonce || compressed s2` with exact decoded length, no trailing zero padding, and zeroed unused trailing bits). Padded signatures are rejected in consensus to prevent witness (`wtxid`) malleability.
 
-### Wallet Safety & Known Limitations
-- **Pre-activation safety:** When Falcon-512 or SegWit is not yet active on the active chain (including mainnet today), `CWallet::SanitizeOutputType` automatically downgrades `"falcon512"` address/change requests to legacy base58 addresses so wallets cannot accidentally create anyone-can-spend Witness v2 outputs before activation.
-- **Known limitations:**
-  - **PSBT spending:** `walletprocesspsbt` does not yet sign Falcon-512 inputs (returns `complete: false`). Use standard wallet RPCs (`sendtoaddress`, `sendmany`, `signrawtransactionwithwallet`) to spend Falcon-512 UTXOs.
-  - **Descriptor wallets:** Falcon-512 keys are managed by `LegacyScriptPubKeyMan` (`falconkey` / `falconckey` wallet DB records), not BIP32 descriptor wallets.
-  - **Regtest testing:** `-falcon512height=<n>` (regtest-only) overrides `nFalcon512Height` for activation-boundary and reorg testing.
+### Wallet Safety & Remaining Limitations
+- **Pre-activation safety:** When Falcon-512 or SegWit is not yet active on the active chain (including mainnet prior to `288200`), `CWallet::SanitizeOutputType` automatically downgrades `"falcon512"` address/change requests to legacy base58 addresses so wallets cannot accidentally create anyone-can-spend Witness v2 outputs before activation.
+- **Remaining limitations:**
+  - **No public-only (xpub) ranged derivation:** Because Falcon-512 lattice keygen requires the private seed and has no homomorphic public-key derivation analogous to ECDSA BIP32, an `xpub`-only `falcon512(xpub/.../*)` descriptor cannot derive new public keys without the private key or a pre-populated `walletdescriptorfalconcache`. Watch-only tracking uses either cached descriptor wallets or static `falcon512(<897B pubkey>)` descriptors.
+  - **External hardware wallets / HWI:** Third-party hardware wallets do not yet implement Falcon-512 signing or WojakCoin's `0xFC "wojak"` PSBT proprietary subtypes.
+  - **Regtest testing:** `-segwitheight=<n>` and `-falcon512height=<n>` (regtest-only) override activation heights for boundary and reorg testing.
