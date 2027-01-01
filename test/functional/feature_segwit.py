@@ -38,9 +38,18 @@ def getutxo(txid):
     return utxo
 
 def find_spendable_utxo(node, min_value):
+    candidates = []
     for utxo in node.listunspent(query_options={'minimumAmount': min_value}):
         if utxo['spendable']:
+            candidates.append(utxo)
+    # Prefer the 50 WJK outputs created for this test. send_to_witness spends the
+    # whole input, and WojakCoin coinbases are 90 or 100 WJK, which would make
+    # the fee exceed the 0.1 WJK max tx fee.
+    for utxo in candidates:
+        if utxo['amount'] == Decimal(min_value):
             return utxo
+    if candidates:
+        return candidates[0]
 
     raise AssertionError("Unspent output equal or higher than %s not found" % min_value)
 
@@ -96,7 +105,12 @@ class SegWitTest(BitcoinTestFramework):
         assert_raises_rpc_error(-26, error_msg, send_to_witness, use_p2wsh=1, node=node, utxo=getutxo(txid), pubkey=self.pubkey[0], encode_p2sh=False, amount=Decimal("49.998"), sign=sign, insert_redeem_script=redeem_script)
 
     def run_test(self):
-        self.nodes[0].generate(161)  # block 161
+        self.nodes[0].generate(160)  # block 160; the next block is the coin-split below, keeping later heights unchanged
+        # Create 50 WJK outputs so spends that pay ~49.999 from the whole input
+        # keep the fee under the 0.1 WJK max tx fee, matching the original 50 BTC coinbases.
+        split_addrs = [self.nodes[0].getnewaddress() for _ in range(90)]
+        self.nodes[0].sendmany("", {addr: 50 for addr in split_addrs})
+        self.nodes[0].generate(1)  # block 161
 
         self.log.info("Verify sigops are counted in GBT with pre-BIP141 rules before the fork")
         txid = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 1)
@@ -137,18 +151,27 @@ class SegWitTest(BitcoinTestFramework):
         self.sync_blocks()
 
         # Make sure all nodes recognize the transactions as theirs
-        assert_equal(self.nodes[0].getbalance(), balance_presetup - 60 * 50 + 20 * Decimal("49.999") + 50)
+        assert_equal(self.nodes[0].getbalance(), balance_presetup - 60 * 50 + 20 * Decimal("49.999") + 90)
         assert_equal(self.nodes[1].getbalance(), 20 * Decimal("49.999"))
         assert_equal(self.nodes[2].getbalance(), 20 * Decimal("49.999"))
 
         self.nodes[0].generate(260)  # block 423
         self.sync_blocks()
 
-        self.log.info("Verify witness txs are skipped for mining before the fork")
-        self.skip_mine(self.nodes[2], wit_ids[NODE_2][P2WPKH][0], True)  # block 424
-        self.skip_mine(self.nodes[2], wit_ids[NODE_2][P2WSH][0], True)  # block 425
-        self.skip_mine(self.nodes[2], p2sh_ids[NODE_2][P2WPKH][0], True)  # block 426
-        self.skip_mine(self.nodes[2], p2sh_ids[NODE_2][P2WSH][0], True)  # block 427
+        self.log.info("Verify witness txs are rejected from the mempool before the fork")
+        # WojakCoin rejects witness transactions from the mempool until SegWit is
+        # active ("no-witness-yet"), so these spends cannot sit unmined before the fork.
+        # Still mine the same blocks so the activation height stays 432.
+        for txid, use_p2wsh in (
+            (wit_ids[NODE_2][P2WPKH][0], 1),
+            (wit_ids[NODE_2][P2WSH][0], 1),
+            (p2sh_ids[NODE_2][P2WPKH][0], 1),
+            (p2sh_ids[NODE_2][P2WSH][0], 1),
+        ):
+            assert_raises_rpc_error(-26, "no-witness-yet", send_to_witness, use_p2wsh, self.nodes[2], getutxo(txid), self.pubkey[0], False, Decimal("49.998"), True, "")
+            block = self.nodes[2].generate(1)
+            assert_equal(len(self.nodes[2].getblock(block[0])["tx"]), 1)
+            self.sync_blocks()
 
         self.log.info("Verify unsigned p2sh witness txs without a redeem script are invalid")
         self.fail_accept(self.nodes[2], "mandatory-script-verify-flag-failed (Operation not valid with the current stack size)", p2sh_ids[NODE_2][P2WPKH][1], sign=False)
@@ -156,7 +179,12 @@ class SegWitTest(BitcoinTestFramework):
 
         self.nodes[2].generate(4)  # blocks 428-431
 
-        self.log.info("Verify previous witness txs skipped for mining can now be mined")
+        self.log.info("Verify witness txs rejected before the fork can be accepted and mined at activation")
+        # Next block is 432, so witness is enabled for mempool acceptance.
+        send_to_witness(1, self.nodes[2], getutxo(wit_ids[NODE_2][P2WPKH][0]), self.pubkey[0], False, Decimal("49.998"), True, "")
+        send_to_witness(1, self.nodes[2], getutxo(wit_ids[NODE_2][P2WSH][0]), self.pubkey[0], False, Decimal("49.998"), True, "")
+        send_to_witness(1, self.nodes[2], getutxo(p2sh_ids[NODE_2][P2WPKH][0]), self.pubkey[0], False, Decimal("49.998"), True, "")
+        send_to_witness(1, self.nodes[2], getutxo(p2sh_ids[NODE_2][P2WSH][0]), self.pubkey[0], False, Decimal("49.998"), True, "")
         assert_equal(len(self.nodes[2].getrawmempool()), 4)
         blockhash = self.nodes[2].generate(1)[0]  # block 432 (first block with new rules; 432 = 144 * 3)
         self.sync_blocks()
