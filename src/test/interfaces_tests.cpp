@@ -13,7 +13,21 @@
 
 using interfaces::FoundBlock;
 
-BOOST_FIXTURE_TEST_SUITE(interfaces_tests, TestChain100Setup)
+namespace {
+struct InterfacesChain100Setup : public TestChain100Setup {
+    InterfacesChain100Setup() {
+        // TestChain100Setup mines COINBASE_MATURITY (20) blocks on WojakCoin;
+        // interfaces_tests exercises indices up to 95, so extend to 100 blocks.
+        CScript scriptPubKey = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+        while (::ChainActive().Height() < 100) {
+            CBlock b = CreateAndProcessBlock({}, scriptPubKey);
+            m_coinbase_txns.push_back(b.vtx[0]);
+        }
+    }
+};
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(interfaces_tests, InterfacesChain100Setup)
 
 BOOST_AUTO_TEST_CASE(findBlock)
 {
