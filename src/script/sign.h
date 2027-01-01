@@ -72,6 +72,9 @@ struct SignatureData {
     CScriptWitness scriptWitness; ///< The scriptWitness of an input. Contains complete signatures or the traditional partial signatures format. scriptWitness is part of a transaction input per BIP 144.
     std::map<CKeyID, SigPair> signatures; ///< BIP 174 style partial signatures for the input. May contain all signatures necessary for producing a final scriptSig or scriptWitness.
     std::map<CKeyID, std::pair<CPubKey, KeyOriginInfo>> misc_pubkeys;
+    CFalconPubKey falcon_pubkey; ///< Witness v2 Falcon-512 public key for PSBT signing/finalization
+    std::vector<unsigned char> falcon_sig; ///< Witness v2 Falcon-512 signature (sig || hashtype) for PSBT
+    bool missing_falcon_sig = false; ///< True if a Witness v2 Falcon-512 signature is missing
     std::vector<CKeyID> missing_pubkeys; ///< KeyIDs of pubkeys which could not be found
     std::vector<CKeyID> missing_sigs; ///< KeyIDs of pubkeys for signatures which could not be found
     uint160 missing_redeem_script; ///< ScriptID of the missing redeemScript (if any)

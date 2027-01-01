@@ -30,6 +30,17 @@ static constexpr uint8_t PSBT_IN_WITNESSSCRIPT = 0x05;
 static constexpr uint8_t PSBT_IN_BIP32_DERIVATION = 0x06;
 static constexpr uint8_t PSBT_IN_SCRIPTSIG = 0x07;
 static constexpr uint8_t PSBT_IN_SCRIPTWITNESS = 0x08;
+static constexpr uint8_t PSBT_IN_PROPRIETARY = 0xFC;
+
+// WojakCoin BIP 174 proprietary input subtypes (identifier "wojak") for Witness v2 Falcon-512:
+// Key format: <0xFC> <0x05 "wojak"> <subtype>
+static constexpr uint8_t PSBT_WOJAK_IN_FALCON512_PUBKEY = 0x01; // value: 897-byte CFalconPubKey
+static constexpr uint8_t PSBT_WOJAK_IN_FALCON512_SIG    = 0x02; // value: sig || hashtype (43..753 bytes)
+
+inline std::vector<unsigned char> MakeWojakPSBTProprietaryKey(uint8_t subtype)
+{
+    return {PSBT_IN_PROPRIETARY, 0x05, 'w', 'o', 'j', 'a', 'k', subtype};
+}
 
 // Output types
 static constexpr uint8_t PSBT_OUT_REDEEMSCRIPT = 0x00;
@@ -55,6 +66,8 @@ struct PSBTInput
     CScriptWitness final_script_witness;
     std::map<CPubKey, KeyOriginInfo> hd_keypaths;
     std::map<CKeyID, SigPair> partial_sigs;
+    CFalconPubKey falcon_pubkey;
+    std::vector<unsigned char> falcon_sig;
     std::map<std::vector<unsigned char>, std::vector<unsigned char>> unknown;
     int sighash_type = 0;
 
@@ -104,6 +117,17 @@ struct PSBTInput
 
             // Write any hd keypaths
             SerializeHDKeypaths(s, hd_keypaths, PSBT_IN_BIP32_DERIVATION);
+
+            // Write WojakCoin Falcon-512 proprietary fields
+            if (falcon_pubkey.IsValid()) {
+                s << MakeWojakPSBTProprietaryKey(PSBT_WOJAK_IN_FALCON512_PUBKEY);
+                std::vector<unsigned char> pk_bytes(falcon_pubkey.begin(), falcon_pubkey.end());
+                s << pk_bytes;
+            }
+            if (!falcon_sig.empty()) {
+                s << MakeWojakPSBTProprietaryKey(PSBT_WOJAK_IN_FALCON512_SIG);
+                s << falcon_sig;
+            }
         }
 
         // Write script sig
@@ -245,6 +269,48 @@ struct PSBTInput
                         throw std::ios_base::failure("Final scriptWitness key is more than one byte type");
                     }
                     UnserializeFromVector(s, final_script_witness.stack);
+                    break;
+                }
+                case PSBT_IN_PROPRIETARY:
+                {
+                    if (key == MakeWojakPSBTProprietaryKey(PSBT_WOJAK_IN_FALCON512_PUBKEY)) {
+                        if (!key_lookup.emplace(key).second) {
+                            throw std::ios_base::failure("Duplicate Key, input Falcon-512 pubkey already provided");
+                        }
+                        const uint64_t val_size = ReadCompactSize(s);
+                        if (val_size != FALCON512_PUBKEY_SIZE) {
+                            throw std::ios_base::failure("Invalid Falcon-512 pubkey size in PSBT input");
+                        }
+                        std::vector<unsigned char> pk_bytes(val_size);
+                        s.read(reinterpret_cast<char*>(pk_bytes.data()), val_size);
+                        CFalconPubKey pk;
+                        pk.Set(pk_bytes);
+                        if (!pk.IsValid()) {
+                            throw std::ios_base::failure("Invalid Falcon-512 pubkey in PSBT input");
+                        }
+                        falcon_pubkey = pk;
+                        break;
+                    }
+                    if (key == MakeWojakPSBTProprietaryKey(PSBT_WOJAK_IN_FALCON512_SIG)) {
+                        if (!key_lookup.emplace(key).second) {
+                            throw std::ios_base::failure("Duplicate Key, input Falcon-512 signature already provided");
+                        }
+                        const uint64_t val_size = ReadCompactSize(s);
+                        if (val_size < FALCON512_MIN_SIG_SIZE + 1 || val_size > FALCON512_MAX_SIG_SIZE + 1) {
+                            throw std::ios_base::failure("Invalid Falcon-512 signature size in PSBT input");
+                        }
+                        std::vector<unsigned char> sig_bytes(val_size);
+                        s.read(reinterpret_cast<char*>(sig_bytes.data()), val_size);
+                        falcon_sig = std::move(sig_bytes);
+                        break;
+                    }
+                    // Other proprietary keys round-trip via unknown
+                    if (unknown.count(key) > 0) {
+                        throw std::ios_base::failure("Duplicate Key, key for unknown value already provided");
+                    }
+                    std::vector<unsigned char> val_bytes;
+                    s >> val_bytes;
+                    unknown.emplace(std::move(key), std::move(val_bytes));
                     break;
                 }
                 // Unknown stuff

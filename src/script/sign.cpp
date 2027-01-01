@@ -264,19 +264,45 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
         if (P2SH) {
             solved = false;
         } else {
-        WitnessV2Falcon512 keyhash;
-        std::copy(result[0].begin(), result[0].end(), keyhash.begin());
-        std::vector<unsigned char> sig;
-        CFalconPubKey pubkey;
-        if (creator.CreateFalconSig(provider, sig, keyhash, pubkey)) {
-            sigdata.scriptWitness.stack.clear();
-            sigdata.scriptWitness.stack.push_back(std::move(sig));
-            sigdata.scriptWitness.stack.emplace_back(pubkey.begin(), pubkey.end());
+            WitnessV2Falcon512 keyhash;
+            std::copy(result[0].begin(), result[0].end(), keyhash.begin());
             sigdata.witness = true;
             result.clear();
-        } else {
-            solved = false;
-        }
+            CFalconPubKey pubkey;
+            if (sigdata.falcon_pubkey.IsValid() && WitnessV2Falcon512(sigdata.falcon_pubkey) == keyhash) {
+                pubkey = sigdata.falcon_pubkey;
+            } else if (provider.GetFalconPubKey(keyhash, pubkey) && pubkey.IsValid() && WitnessV2Falcon512(pubkey) == keyhash) {
+                sigdata.falcon_pubkey = pubkey;
+            }
+
+            if (!sigdata.falcon_sig.empty() && pubkey.IsValid()) {
+                // Verify pre-existing Falcon-512 signature (e.g., from PSBT) before finalizing
+                if (creator.Checker().CheckFalcon512Signature(sigdata.falcon_sig, MakeSpan(pubkey), SigVersion::FALCON512)) {
+                    sigdata.scriptWitness.stack.clear();
+                    sigdata.scriptWitness.stack.push_back(sigdata.falcon_sig);
+                    sigdata.scriptWitness.stack.emplace_back(pubkey.begin(), pubkey.end());
+                    sigdata.witness = true;
+                    result.clear();
+                } else {
+                    // Reject tampered or invalid PSBT signature
+                    solved = false;
+                    sigdata.missing_falcon_sig = true;
+                }
+            } else {
+                std::vector<unsigned char> sig;
+                if (creator.CreateFalconSig(provider, sig, keyhash, pubkey)) {
+                    sigdata.falcon_pubkey = pubkey;
+                    sigdata.falcon_sig = sig;
+                    sigdata.scriptWitness.stack.clear();
+                    sigdata.scriptWitness.stack.push_back(std::move(sig));
+                    sigdata.scriptWitness.stack.emplace_back(pubkey.begin(), pubkey.end());
+                    sigdata.witness = true;
+                    result.clear();
+                } else {
+                    solved = false;
+                    sigdata.missing_falcon_sig = true;
+                }
+            }
         }
     } else if (solved && whichType == TxoutType::WITNESS_UNKNOWN) {
         sigdata.witness = true;
@@ -288,7 +314,11 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
     sigdata.scriptSig = PushAll(result);
 
     // Test solution
-    sigdata.complete = solved && VerifyScript(sigdata.scriptSig, fromPubKey, &sigdata.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, creator.Checker());
+    if (solved && whichType == TxoutType::WITNESS_V2_FALCON512 && &creator == &DUMMY_SIGNATURE_CREATOR) {
+        sigdata.complete = true;
+    } else {
+        sigdata.complete = solved && VerifyScript(sigdata.scriptSig, fromPubKey, &sigdata.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, creator.Checker());
+    }
     return sigdata.complete;
 }
 
@@ -411,6 +441,12 @@ void SignatureData::MergeSignatureData(SignatureData sigdata)
         witness_script = sigdata.witness_script;
     }
     signatures.insert(std::make_move_iterator(sigdata.signatures.begin()), std::make_move_iterator(sigdata.signatures.end()));
+    if (!falcon_pubkey.IsValid() && sigdata.falcon_pubkey.IsValid()) {
+        falcon_pubkey = sigdata.falcon_pubkey;
+    }
+    if (falcon_sig.empty() && !sigdata.falcon_sig.empty()) {
+        falcon_sig = std::move(sigdata.falcon_sig);
+    }
 }
 
 bool SignSignature(const SigningProvider &provider, const CScript& fromPubKey, CMutableTransaction& txTo, unsigned int nIn, const CAmount& amount, int nHashType)
@@ -511,7 +547,7 @@ bool IsSegWitOutput(const SigningProvider& provider, const CScript& script)
 {
     std::vector<valtype> solutions;
     auto whichtype = Solver(script, solutions);
-    if (whichtype == TxoutType::WITNESS_V0_SCRIPTHASH || whichtype == TxoutType::WITNESS_V0_KEYHASH || whichtype == TxoutType::WITNESS_UNKNOWN) return true;
+    if (whichtype == TxoutType::WITNESS_V0_SCRIPTHASH || whichtype == TxoutType::WITNESS_V0_KEYHASH || whichtype == TxoutType::WITNESS_V2_FALCON512 || whichtype == TxoutType::WITNESS_UNKNOWN) return true;
     if (whichtype == TxoutType::SCRIPTHASH) {
         auto h160 = uint160(solutions[0]);
         CScript subscript;

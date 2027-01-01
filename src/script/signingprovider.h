@@ -47,6 +47,7 @@ public:
     bool GetKey(const CKeyID& keyid, CKey& key) const override;
     bool GetFalconPubKey(const WitnessV2Falcon512& id, CFalconPubKey& pubkey) const override;
     bool GetFalconKey(const WitnessV2Falcon512& id, CFalconKey& key) const override;
+    bool HaveFalconKey(const WitnessV2Falcon512& id) const override { return !m_hide_secret && m_provider->HaveFalconKey(id); }
     bool GetKeyOrigin(const CKeyID& keyid, KeyOriginInfo& info) const override;
 };
 
@@ -65,6 +66,7 @@ struct FlatSigningProvider final : public SigningProvider
     bool GetKey(const CKeyID& keyid, CKey& key) const override;
     bool GetFalconPubKey(const WitnessV2Falcon512& id, CFalconPubKey& pubkey) const override;
     bool GetFalconKey(const WitnessV2Falcon512& id, CFalconKey& key) const override;
+    bool HaveFalconKey(const WitnessV2Falcon512& id) const override { return falcon_keys.count(id) > 0; }
 };
 
 FlatSigningProvider Merge(const FlatSigningProvider& a, const FlatSigningProvider& b);
