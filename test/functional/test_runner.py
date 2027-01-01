@@ -99,6 +99,7 @@ BASE_SCRIPTS = [
     'p2p_compactblocks.py',
     'feature_falcon512.py',
     'feature_falcon512_psbt_descriptors.py',
+    'feature_falcon512_activation_compat.py',
     'feature_segwit.py --legacy-wallet',
     # vv Tests less than 2m vv
     'wallet_basic.py',

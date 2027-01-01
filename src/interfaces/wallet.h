@@ -261,6 +261,9 @@ public:
     //! Check if the chain has activated segwit (BIP 141) yet.
     virtual bool isSegwitActive() = 0;
 
+    //! Check if Witness v2 Falcon-512 is active on the current chain.
+    virtual bool isFalcon512Active() = 0;
+
     //! Get max tx fee.
     virtual CAmount getDefaultMaxTxFee() = 0;
 

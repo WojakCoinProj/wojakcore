@@ -621,6 +621,8 @@ public:
 
     void SetInternal(bool internal) override;
 
+    bool Upgrade(int prev_version, int new_version, bilingual_str& error) override { return true; }
+
     void SetCache(const DescriptorCache& cache);
 
     bool AddKey(const CKeyID& key_id, const CKey& key);
