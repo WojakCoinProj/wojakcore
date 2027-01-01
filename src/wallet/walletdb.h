@@ -81,6 +81,9 @@ extern const std::string VERSION;
 extern const std::string WALLETDESCRIPTOR;
 extern const std::string WALLETDESCRIPTORCKEY;
 extern const std::string WALLETDESCRIPTORKEY;
+extern const std::string WALLETDESCRIPTORFALCONCACHE;
+extern const std::string WALLETDESCRIPTORFALCONKEY;
+extern const std::string WALLETDESCRIPTORFALCONCKEY;
 extern const std::string WATCHMETA;
 extern const std::string WATCHS;
 } // namespace DBKeys
@@ -252,6 +255,9 @@ public:
     bool WriteDescriptor(const uint256& desc_id, const WalletDescriptor& descriptor);
     bool WriteDescriptorDerivedCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index, uint32_t der_index);
     bool WriteDescriptorParentCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index);
+    bool WriteDescriptorDerivedFalconCache(const CFalconPubKey& pubkey, const uint256& desc_id, uint32_t key_exp_index, uint32_t der_index);
+    bool WriteDescriptorFalconKey(const uint256& desc_id, const CFalconPubKey& pubkey, const std::vector<unsigned char>& privkey);
+    bool WriteCryptedDescriptorFalconKey(const uint256& desc_id, const CFalconPubKey& pubkey, const std::vector<unsigned char>& secret);
 
     /// Write destination data key,value tuple to database
     bool WriteDestData(const std::string &address, const std::string &key, const std::string &value);

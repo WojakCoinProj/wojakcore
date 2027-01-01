@@ -726,6 +726,116 @@ public:
 // Parser                                                                 //
 ////////////////////////////////////////////////////////////////////////////
 
+/** A parsed falcon512(...) descriptor (Witness v2 Falcon-512).
+ * Supports:
+ * - Static 897-byte hex public key (watch-only)
+ * - Static 1281-byte hex secret key (derives pubkey + registers CFalconKey)
+ * - BIP32 key expression (xprv/xpub with derivation path, deterministically deriving Falcon-512 keys from child private key)
+ */
+class Falcon512Descriptor final : public Descriptor
+{
+    CFalconPubKey m_static_pubkey;
+    std::unique_ptr<PubkeyProvider> m_bip32_provider;
+
+    bool DeriveFalconKey(int pos, const SigningProvider& arg, CFalconKey& out_key) const
+    {
+        if (!m_bip32_provider) return false;
+        CKey child_key;
+        if (!m_bip32_provider->GetPrivKey(pos, arg, child_key)) return false;
+        return out_key.DeriveFromSeed32(Span<const unsigned char>(child_key.begin(), child_key.size()));
+    }
+
+public:
+    explicit Falcon512Descriptor(const CFalconPubKey& pubkey) : m_static_pubkey(pubkey) {}
+    explicit Falcon512Descriptor(std::unique_ptr<PubkeyProvider> provider) : m_bip32_provider(std::move(provider)) {}
+
+    bool IsRange() const override { return m_bip32_provider ? m_bip32_provider->IsRange() : false; }
+    bool IsSolvable() const override { return true; }
+    bool IsSingleType() const override { return true; }
+    Optional<OutputType> GetOutputType() const override { return OutputType::FALCON512; }
+
+    std::string ToString() const override
+    {
+        std::string inner = m_bip32_provider ? m_bip32_provider->ToString() : HexStr(m_static_pubkey);
+        std::string ret = "falcon512(" + inner + ")";
+        return ret + "#" + DescriptorChecksum(ret);
+    }
+
+    bool ToPrivateString(const SigningProvider& arg, std::string& out) const override
+    {
+        if (m_bip32_provider) {
+            std::string inner;
+            if (!m_bip32_provider->ToPrivateString(arg, inner)) return false;
+            std::string ret = "falcon512(" + inner + ")";
+            out = ret + "#" + DescriptorChecksum(ret);
+            return true;
+        }
+        CFalconKey fkey;
+        if (!arg.GetFalconKey(WitnessV2Falcon512(m_static_pubkey), fkey)) return false;
+        std::string ret = "falcon512(" + HexStr(fkey) + ")";
+        out = ret + "#" + DescriptorChecksum(ret);
+        return true;
+    }
+
+    bool Expand(int pos, const SigningProvider& provider, std::vector<CScript>& output_scripts, FlatSigningProvider& out, DescriptorCache* write_cache = nullptr) const override
+    {
+        CFalconPubKey pubkey;
+        if (m_bip32_provider) {
+            CFalconKey fkey;
+            if (!DeriveFalconKey(pos, provider, fkey)) return false;
+            pubkey = fkey.GetPubKey();
+            if (!pubkey.IsValid()) return false;
+            if (write_cache) {
+                write_cache->CacheDerivedFalconPubKey(0, pos, pubkey);
+            }
+        } else {
+            pubkey = m_static_pubkey;
+            if (!pubkey.IsValid()) return false;
+        }
+        WitnessV2Falcon512 id(pubkey);
+        out.falcon_pubkeys.emplace(id, pubkey);
+        output_scripts = {GetScriptForDestination(id)};
+        return true;
+    }
+
+    bool ExpandFromCache(int pos, const DescriptorCache& read_cache, std::vector<CScript>& output_scripts, FlatSigningProvider& out) const override
+    {
+        CFalconPubKey pubkey;
+        if (m_bip32_provider) {
+            if (!read_cache.GetCachedDerivedFalconPubKey(0, pos, pubkey)) return false;
+            if (!pubkey.IsValid()) return false;
+        } else {
+            pubkey = m_static_pubkey;
+            if (!pubkey.IsValid()) return false;
+        }
+        WitnessV2Falcon512 id(pubkey);
+        out.falcon_pubkeys.emplace(id, pubkey);
+        output_scripts = {GetScriptForDestination(id)};
+        return true;
+    }
+
+    void ExpandPrivate(int pos, const SigningProvider& provider, FlatSigningProvider& out) const override
+    {
+        if (m_bip32_provider) {
+            CFalconKey fkey;
+            if (DeriveFalconKey(pos, provider, fkey)) {
+                CFalconPubKey pubkey = fkey.GetPubKey();
+                if (pubkey.IsValid()) {
+                    WitnessV2Falcon512 id(pubkey);
+                    out.falcon_pubkeys.emplace(id, pubkey);
+                    out.falcon_keys.emplace(id, std::move(fkey));
+                }
+            }
+        } else if (m_static_pubkey.IsValid()) {
+            WitnessV2Falcon512 id(m_static_pubkey);
+            CFalconKey fkey;
+            if (provider.GetFalconKey(id, fkey)) {
+                out.falcon_keys.emplace(id, std::move(fkey));
+            }
+        }
+    }
+};
+
 enum class ParseScriptContext {
     TOP,
     P2SH,
@@ -1092,6 +1202,43 @@ std::unique_ptr<Descriptor> Parse(const std::string& descriptor, FlatSigningProv
 {
     Span<const char> sp{descriptor};
     if (!CheckChecksum(sp, require_checksum, error)) return nullptr;
+    Span<const char> expr = sp;
+    if (spanparsing::Func("falcon512", expr)) {
+        std::string arg(expr.begin(), expr.end());
+        if (IsHex(arg)) {
+            auto bytes = ParseHex(arg);
+            if (bytes.size() == FALCON512_PUBKEY_SIZE) {
+                CFalconPubKey pk(bytes);
+                if (!pk.IsValid()) {
+                    error = "Invalid Falcon-512 public key";
+                    return nullptr;
+                }
+                out.falcon_pubkeys.emplace(WitnessV2Falcon512(pk), pk);
+                return MakeUnique<Falcon512Descriptor>(pk);
+            }
+            if (bytes.size() == FALCON512_PRIVKEY_SIZE) {
+                CFalconKey sk;
+                bool ok = sk.Set(bytes);
+                memory_cleanse(bytes.data(), bytes.size());
+                if (!ok) {
+                    error = "Invalid Falcon-512 secret key";
+                    return nullptr;
+                }
+                CFalconPubKey pk = sk.GetPubKey();
+                if (!pk.IsValid()) {
+                    error = "Failed to derive Falcon-512 public key";
+                    return nullptr;
+                }
+                WitnessV2Falcon512 id(pk);
+                out.falcon_pubkeys.emplace(id, pk);
+                out.falcon_keys.emplace(id, std::move(sk));
+                return MakeUnique<Falcon512Descriptor>(pk);
+            }
+        }
+        auto provider = ParsePubkey(0, expr, false, out, error);
+        if (!provider) return nullptr;
+        return MakeUnique<Falcon512Descriptor>(std::move(provider));
+    }
     auto ret = ParseScript(0, sp, ParseScriptContext::TOP, out, error);
     if (sp.size() == 0 && ret) return std::unique_ptr<Descriptor>(std::move(ret));
     return nullptr;
@@ -1108,6 +1255,15 @@ std::string GetDescriptorChecksum(const std::string& descriptor)
 
 std::unique_ptr<Descriptor> InferDescriptor(const CScript& script, const SigningProvider& provider)
 {
+    std::vector<std::vector<unsigned char>> data;
+    if (Solver(script, data) == TxoutType::WITNESS_V2_FALCON512 && data.size() == 1 && data[0].size() == 32) {
+        WitnessV2Falcon512 keyhash;
+        std::copy(data[0].begin(), data[0].end(), keyhash.begin());
+        CFalconPubKey pk;
+        if (provider.GetFalconPubKey(keyhash, pk) && pk.IsValid()) {
+            return MakeUnique<Falcon512Descriptor>(pk);
+        }
+    }
     return InferScript(script, ParseScriptContext::TOP, provider);
 }
 
@@ -1148,4 +1304,25 @@ const ExtPubKeyMap DescriptorCache::GetCachedParentExtPubKeys() const
 const std::unordered_map<uint32_t, ExtPubKeyMap> DescriptorCache::GetCachedDerivedExtPubKeys() const
 {
     return m_derived_xpubs;
+}
+
+void DescriptorCache::CacheDerivedFalconPubKey(uint32_t key_exp_pos, uint32_t der_index, const CFalconPubKey& pubkey)
+{
+    auto& pks = m_derived_falcon_pubkeys[key_exp_pos];
+    pks[der_index] = pubkey;
+}
+
+bool DescriptorCache::GetCachedDerivedFalconPubKey(uint32_t key_exp_pos, uint32_t der_index, CFalconPubKey& pubkey) const
+{
+    const auto& key_exp_it = m_derived_falcon_pubkeys.find(key_exp_pos);
+    if (key_exp_it == m_derived_falcon_pubkeys.end()) return false;
+    const auto& der_it = key_exp_it->second.find(der_index);
+    if (der_it == key_exp_it->second.end()) return false;
+    pubkey = der_it->second;
+    return true;
+}
+
+const std::unordered_map<uint32_t, FalconPubKeyMap> DescriptorCache::GetCachedDerivedFalconPubKeys() const
+{
+    return m_derived_falcon_pubkeys;
 }

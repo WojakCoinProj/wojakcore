@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <crypto/falcon512.h>
+#include <crypto/hmac_sha512.h>
 #include <random.h>
 
 #include <array>
@@ -11,6 +12,7 @@ extern "C" {
 #include <crypto/falcon512/api.h>
 #include <crypto/falcon512/randombytes.h>
 int PQCLEAN_FALCON512_CLEAN_compute_public_from_sk(uint8_t *pk, const uint8_t *sk);
+int PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair_from_seed(uint8_t *pk, uint8_t *sk, const uint8_t *seed, size_t seedlen);
 
 int PQCLEAN_randombytes(uint8_t *output, size_t n)
 {
@@ -39,6 +41,40 @@ bool CFalconKey::MakeNewKey()
     memory_cleanse(sk.data(), sk.size());
     fValid = true;
     return true;
+}
+
+bool CFalconKey::MakeDeterministicKey(Span<const unsigned char> seed48)
+{
+    memory_cleanse(keydata.data(), keydata.size());
+    fValid = false;
+    if (seed48.size() != 48) {
+        return false;
+    }
+    std::array<unsigned char, FALCON512_PUBKEY_SIZE> pk{};
+    std::array<unsigned char, FALCON512_PRIVKEY_SIZE> sk{};
+    if (PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair_from_seed(pk.data(), sk.data(), seed48.data(), seed48.size()) != 0) {
+        memory_cleanse(sk.data(), sk.size());
+        return false;
+    }
+    keydata = sk;
+    memory_cleanse(sk.data(), sk.size());
+    fValid = true;
+    return true;
+}
+
+bool CFalconKey::DeriveFromSeed32(Span<const unsigned char> key32)
+{
+    if (key32.size() != 32) {
+        return false;
+    }
+    static constexpr char DOMAIN_TAG[] = "WojakCoin/Falcon512KeyGen";
+    unsigned char hmac_out[CHMAC_SHA512::OUTPUT_SIZE];
+    CHMAC_SHA512(reinterpret_cast<const unsigned char*>(DOMAIN_TAG), sizeof(DOMAIN_TAG) - 1)
+        .Write(key32.data(), key32.size())
+        .Finalize(hmac_out);
+    bool ok = MakeDeterministicKey(Span<const unsigned char>(hmac_out, 48));
+    memory_cleanse(hmac_out, sizeof(hmac_out));
+    return ok;
 }
 
 bool CFalconKey::Set(Span<const unsigned char> data)

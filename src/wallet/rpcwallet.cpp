@@ -633,6 +633,33 @@ static RPCHelpMan signmessage()
         throw JSONRPCError(RPC_TYPE_ERROR, "Invalid address");
     }
 
+    if (const auto* falcon_dest = boost::get<WitnessV2Falcon512>(&dest)) {
+        CFalconKey fkey;
+        bool found = false;
+        if (auto* legacy = pwallet->GetLegacyScriptPubKeyMan()) {
+            found = legacy->GetFalconKey(*falcon_dest, fkey);
+        }
+        if (!found) {
+            CScript script = GetScriptForDestination(*falcon_dest);
+            for (auto* spk_man : pwallet->GetAllScriptPubKeyMans()) {
+                if (auto* desc_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man)) {
+                    if (desc_man->GetFalconKeyForScript(script, fkey)) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!found || !fkey.IsValid()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Private key not available");
+        }
+        std::string signature;
+        if (!MessageSignFalcon(fkey, strMessage, signature)) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Sign failed");
+        }
+        return signature;
+    }
+
     const PKHash *pkhash = boost::get<PKHash>(&dest);
     if (!pkhash) {
         throw JSONRPCError(RPC_TYPE_ERROR, "Address does not refer to key");
@@ -4547,6 +4574,103 @@ RPCHelpMan importwallet();
 RPCHelpMan importprunedfunds();
 RPCHelpMan removeprunedfunds();
 RPCHelpMan importmulti();
+static RPCHelpMan listdescriptors()
+{
+    return RPCHelpMan{"listdescriptors",
+        "\nList descriptors imported into a descriptor-enabled wallet.\n",
+        {
+            {"private", RPCArg::Type::BOOL, /* default */ "false", "Show private descriptors."},
+        },
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::STR, "wallet_name", "Name of wallet this operation was performed on"},
+                {RPCResult::Type::ARR, "descriptors", "Array of descriptor objects",
+                {
+                    {RPCResult::Type::OBJ, "", "",
+                    {
+                        {RPCResult::Type::STR, "desc", "Descriptor string representation"},
+                        {RPCResult::Type::NUM, "timestamp", "The creation time of the descriptor"},
+                        {RPCResult::Type::BOOL, "active", "Whether this descriptor is currently used to generate new addresses"},
+                        {RPCResult::Type::BOOL, "internal", /* optional */ true, "True if this descriptor is used to generate change addresses. False if this descriptor is used to generate receiving addresses; defined only for active descriptors"},
+                        {RPCResult::Type::ARR_FIXED, "range", /* optional */ true, "Defined only for ranged descriptors",
+                        {
+                            {RPCResult::Type::NUM, "", "Range start inclusive"},
+                            {RPCResult::Type::NUM, "", "Range end inclusive"},
+                        }},
+                        {RPCResult::Type::NUM, "next", /* optional */ true, "The next index to generate addresses from; defined only for ranged descriptors"},
+                    }},
+                }},
+            }
+        },
+        RPCExamples{
+            HelpExampleCli("listdescriptors", "") +
+            HelpExampleRpc("listdescriptors", "") +
+            HelpExampleCli("listdescriptors", "true")
+        },
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+{
+    std::shared_ptr<CWallet> const wallet = GetWalletForJSONRPCRequest(request);
+    if (!wallet) return NullUniValue;
+    const CWallet* const pwallet = wallet.get();
+
+    if (!pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "listdescriptors is not available for non-descriptor wallets");
+    }
+
+    const bool priv = !request.params[0].isNull() && request.params[0].get_bool();
+    if (priv) {
+        EnsureWalletIsUnlocked(pwallet);
+    }
+
+    LOCK(pwallet->cs_wallet);
+
+    UniValue descriptors(UniValue::VARR);
+    const auto active_spk_mans = pwallet->GetActiveScriptPubKeyMans();
+    for (ScriptPubKeyMan* spk_man : pwallet->GetAllScriptPubKeyMans()) {
+        const auto* desc_man = dynamic_cast<const DescriptorScriptPubKeyMan*>(spk_man);
+        if (!desc_man) continue;
+        std::string desc_str;
+        if (!desc_man->GetDescriptorString(desc_str, priv)) {
+            if (priv) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Can't get descriptor string.");
+            }
+            continue;
+        }
+        const WalletDescriptor w_desc = desc_man->GetWalletDescriptor();
+        UniValue spk(UniValue::VOBJ);
+        spk.pushKV("desc", desc_str);
+        spk.pushKV("timestamp", w_desc.creation_time);
+        const bool active = active_spk_mans.count(spk_man) > 0;
+        spk.pushKV("active", active);
+        if (active) {
+            bool is_internal = false;
+            for (OutputType t : OUTPUT_TYPES) {
+                if (pwallet->GetScriptPubKeyMan(t, true) == spk_man) {
+                    is_internal = true;
+                    break;
+                }
+            }
+            spk.pushKV("internal", is_internal);
+        }
+        if (w_desc.descriptor->IsRange()) {
+            UniValue range(UniValue::VARR);
+            range.push_back(w_desc.range_start);
+            range.push_back(w_desc.range_end - 1);
+            spk.pushKV("range", range);
+            spk.pushKV("next", w_desc.next_index);
+        }
+        descriptors.push_back(spk);
+    }
+
+    UniValue response(UniValue::VOBJ);
+    response.pushKV("wallet_name", pwallet->GetName());
+    response.pushKV("descriptors", descriptors);
+    return response;
+},
+    };
+}
+
 RPCHelpMan importdescriptors();
 
 Span<const CRPCCommand> GetWalletRPCCommands()
@@ -4579,6 +4703,7 @@ static const CRPCCommand commands[] =
     { "wallet",             "getwalletinfo",                    &getwalletinfo,                 {} },
     { "wallet",             "importaddress",                    &importaddress,                 {"address","label","rescan","p2sh"} },
     { "wallet",             "importdescriptors",                &importdescriptors,             {"requests"} },
+    { "wallet",             "listdescriptors",                  &listdescriptors,               {"private"} },
     { "wallet",             "importmulti",                      &importmulti,                   {"requests","options"} },
     { "wallet",             "importprivkey",                    &importprivkey,                 {"privkey","label","rescan"} },
     { "wallet",             "importprunedfunds",                &importprunedfunds,             {"rawtransaction","txoutproof"} },

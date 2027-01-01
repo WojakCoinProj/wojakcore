@@ -2720,25 +2720,49 @@ OutputType CWallet::TransactionChangeType(const Optional<OutputType>& change_typ
         return SanitizeOutputType(*change_type);
     }
 
-    // if m_default_address_type is legacy, use legacy address as change (even
-    // if some of the outputs are P2WPKH or P2WSH).
-    if (m_default_address_type == OutputType::LEGACY) {
-        return OutputType::LEGACY;
-    }
+    auto has_sanitized_internal = [this](OutputType t) {
+        return SanitizeOutputType(t) == t && GetScriptPubKeyMan(t, /* internal */ true) != nullptr;
+    };
 
-    // if any destination is P2WPKH or P2WSH, use P2WPKH for the change
-    // output.
+    // If any destination is Witness v2 Falcon-512 and Falcon-512 change is active and available,
+    // use Falcon-512 for change so quantum-resistant spends do not downgrade change to ECDSA.
     for (const auto& recipient : vecSend) {
-        // Check if any destination contains a witness program:
         int witnessversion = 0;
         std::vector<unsigned char> witnessprogram;
-        if (recipient.scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
-            return SanitizeOutputType(OutputType::BECH32);
+        if (recipient.scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram) &&
+            witnessversion == 2 && witnessprogram.size() == 32) {
+            if (has_sanitized_internal(OutputType::FALCON512)) {
+                return OutputType::FALCON512;
+            }
         }
     }
 
-    // else use m_default_address_type for change
-    return SanitizeOutputType(m_default_address_type);
+    OutputType preferred = SanitizeOutputType(m_default_address_type);
+    if (m_default_address_type != OutputType::LEGACY) {
+        // if any destination is P2WPKH or P2WSH, use P2WPKH for the change output.
+        for (const auto& recipient : vecSend) {
+            int witnessversion = 0;
+            std::vector<unsigned char> witnessprogram;
+            if (recipient.scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
+                preferred = SanitizeOutputType(OutputType::BECH32);
+                break;
+            }
+        }
+    }
+
+    if (GetScriptPubKeyMan(preferred, /* internal */ true) != nullptr) {
+        return preferred;
+    }
+
+    // Fallback for specialized descriptor wallets (e.g., Falcon-512-only wallets):
+    // pick the first active, sanitized internal ScriptPubKeyMan.
+    for (OutputType fallback : {OutputType::FALCON512, OutputType::BECH32, OutputType::P2SH_SEGWIT, OutputType::LEGACY}) {
+        if (has_sanitized_internal(fallback)) {
+            return fallback;
+        }
+    }
+
+    return preferred;
 }
 
 bool CWallet::CreateTransactionInternal(
@@ -4548,6 +4572,10 @@ ScriptPubKeyMan* CWallet::AddWalletDescriptor(WalletDescriptor& desc, const Flat
     for (const auto& entry : signing_provider.keys) {
         const CKey& key = entry.second;
         new_spk_man->AddDescriptorKey(key, key.GetPubKey());
+    }
+    for (const auto& entry : signing_provider.falcon_keys) {
+        const CFalconKey& fkey = entry.second;
+        new_spk_man->AddDescriptorFalconKey(fkey, fkey.GetPubKey());
     }
 
     // Top up key pool, the manager will generate new scriptPubKeys internally

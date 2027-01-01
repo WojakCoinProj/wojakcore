@@ -53,6 +53,9 @@ const std::string WALLETDESCRIPTOR{"walletdescriptor"};
 const std::string WALLETDESCRIPTORCACHE{"walletdescriptorcache"};
 const std::string WALLETDESCRIPTORCKEY{"walletdescriptorckey"};
 const std::string WALLETDESCRIPTORKEY{"walletdescriptorkey"};
+const std::string WALLETDESCRIPTORFALCONCACHE{"walletdescriptorfalconcache"};
+const std::string WALLETDESCRIPTORFALCONKEY{"walletdescriptorfalconkey"};
+const std::string WALLETDESCRIPTORFALCONCKEY{"walletdescriptorfalconckey"};
 const std::string WATCHMETA{"watchmeta"};
 const std::string WATCHS{"watchs"};
 } // namespace DBKeys
@@ -270,6 +273,31 @@ bool WalletBatch::WriteDescriptorParentCache(const CExtPubKey& xpub, const uint2
     return WriteIC(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORCACHE, desc_id), key_exp_index), ser_xpub);
 }
 
+bool WalletBatch::WriteDescriptorDerivedFalconCache(const CFalconPubKey& pubkey, const uint256& desc_id, uint32_t key_exp_index, uint32_t der_index)
+{
+    return WriteIC(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORFALCONCACHE, desc_id), std::make_pair(key_exp_index, der_index)), pubkey);
+}
+
+bool WalletBatch::WriteDescriptorFalconKey(const uint256& desc_id, const CFalconPubKey& pubkey, const std::vector<unsigned char>& privkey)
+{
+    std::vector<unsigned char> to_hash;
+    to_hash.reserve(pubkey.size() + privkey.size());
+    to_hash.insert(to_hash.end(), pubkey.begin(), pubkey.end());
+    to_hash.insert(to_hash.end(), privkey.begin(), privkey.end());
+    uint256 hash = Hash(to_hash);
+    memory_cleanse(to_hash.data(), to_hash.size());
+    return WriteIC(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORFALCONKEY, desc_id), pubkey), std::make_pair(privkey, hash), false);
+}
+
+bool WalletBatch::WriteCryptedDescriptorFalconKey(const uint256& desc_id, const CFalconPubKey& pubkey, const std::vector<unsigned char>& secret)
+{
+    if (!WriteIC(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORFALCONCKEY, desc_id), pubkey), secret, false)) {
+        return false;
+    }
+    EraseIC(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORFALCONKEY, desc_id), pubkey));
+    return true;
+}
+
 class CWalletScanState {
 public:
     unsigned int nKeys{0};
@@ -285,6 +313,8 @@ public:
     std::map<uint256, DescriptorCache> m_descriptor_caches;
     std::map<std::pair<uint256, CKeyID>, CKey> m_descriptor_keys;
     std::map<std::pair<uint256, CKeyID>, std::pair<CPubKey, std::vector<unsigned char>>> m_descriptor_crypt_keys;
+    std::map<std::pair<uint256, WitnessV2Falcon512>, CFalconKey> m_descriptor_falcon_keys;
+    std::map<std::pair<uint256, WitnessV2Falcon512>, std::pair<CFalconPubKey, std::vector<unsigned char>>> m_descriptor_crypt_falcon_keys;
     std::map<uint160, CHDChain> m_hd_chains;
 
     CWalletScanState() {
@@ -736,6 +766,67 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
 
             wss.m_descriptor_crypt_keys.insert(std::make_pair(std::make_pair(desc_id, pubkey.GetID()), std::make_pair(pubkey, privkey)));
             wss.fIsEncrypted = true;
+        } else if (strType == DBKeys::WALLETDESCRIPTORFALCONCACHE) {
+            uint256 desc_id;
+            uint32_t key_exp_index;
+            uint32_t der_index;
+            ssKey >> desc_id;
+            ssKey >> key_exp_index;
+            ssKey >> der_index;
+            CFalconPubKey pubkey;
+            ssValue >> pubkey;
+            if (!pubkey.IsValid()) {
+                strErr = "Error reading wallet database: Descriptor Falcon-512 cache pubkey corrupt";
+                return false;
+            }
+            wss.m_descriptor_caches[desc_id].CacheDerivedFalconPubKey(key_exp_index, der_index, pubkey);
+        } else if (strType == DBKeys::WALLETDESCRIPTORFALCONKEY) {
+            uint256 desc_id;
+            CFalconPubKey pubkey;
+            ssKey >> desc_id;
+            ssKey >> pubkey;
+            if (!pubkey.IsValid()) {
+                strErr = "Error reading wallet database: Descriptor CFalconPubKey corrupt";
+                return false;
+            }
+            std::vector<unsigned char> pkey;
+            uint256 hash;
+            wss.nKeys++;
+            ssValue >> pkey;
+            ssValue >> hash;
+            std::vector<unsigned char> to_hash;
+            to_hash.reserve(pubkey.size() + pkey.size());
+            to_hash.insert(to_hash.end(), pubkey.begin(), pubkey.end());
+            to_hash.insert(to_hash.end(), pkey.begin(), pkey.end());
+            bool hash_ok = (Hash(to_hash) == hash);
+            memory_cleanse(to_hash.data(), to_hash.size());
+            if (!hash_ok) {
+                memory_cleanse(pkey.data(), pkey.size());
+                strErr = "Error reading wallet database: Descriptor CFalconKey hash mismatch";
+                return false;
+            }
+            CFalconKey fkey;
+            bool loaded = fkey.Set(pkey);
+            memory_cleanse(pkey.data(), pkey.size());
+            if (!loaded || fkey.GetPubKey() != pubkey) {
+                strErr = "Error reading wallet database: Descriptor CFalconKey corrupt";
+                return false;
+            }
+            wss.m_descriptor_falcon_keys.emplace(std::make_pair(desc_id, WitnessV2Falcon512(pubkey)), std::move(fkey));
+        } else if (strType == DBKeys::WALLETDESCRIPTORFALCONCKEY) {
+            uint256 desc_id;
+            CFalconPubKey pubkey;
+            ssKey >> desc_id;
+            ssKey >> pubkey;
+            if (!pubkey.IsValid()) {
+                strErr = "Error reading wallet database: Descriptor crypted CFalconPubKey corrupt";
+                return false;
+            }
+            std::vector<unsigned char> privkey;
+            ssValue >> privkey;
+            wss.nCKeys++;
+            wss.m_descriptor_crypt_falcon_keys.emplace(std::make_pair(desc_id, WitnessV2Falcon512(pubkey)), std::make_pair(pubkey, std::move(privkey)));
+            wss.fIsEncrypted = true;
         } else if (strType != DBKeys::BESTBLOCK && strType != DBKeys::BESTBLOCK_NOMERKLE &&
                    strType != DBKeys::MINVERSION && strType != DBKeys::ACENTRY &&
                    strType != DBKeys::VERSION && strType != DBKeys::SETTINGS) {
@@ -858,6 +949,16 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
     for (auto desc_key_pair : wss.m_descriptor_crypt_keys) {
         auto spk_man = pwallet->GetScriptPubKeyMan(desc_key_pair.first.first);
         ((DescriptorScriptPubKeyMan*)spk_man)->AddCryptedKey(desc_key_pair.first.second, desc_key_pair.second.first, desc_key_pair.second.second);
+    }
+    for (const auto& desc_fkey_pair : wss.m_descriptor_falcon_keys) {
+        auto spk_man = pwallet->GetScriptPubKeyMan(desc_fkey_pair.first.first);
+        if (!spk_man) return DBErrors::CORRUPT;
+        ((DescriptorScriptPubKeyMan*)spk_man)->AddFalconKey(desc_fkey_pair.first.second, desc_fkey_pair.second);
+    }
+    for (const auto& desc_fkey_pair : wss.m_descriptor_crypt_falcon_keys) {
+        auto spk_man = pwallet->GetScriptPubKeyMan(desc_fkey_pair.first.first);
+        if (!spk_man) return DBErrors::CORRUPT;
+        ((DescriptorScriptPubKeyMan*)spk_man)->AddCryptedFalconKey(desc_fkey_pair.first.second, desc_fkey_pair.second.first, desc_fkey_pair.second.second);
     }
 
     if (fNoncriticalErrors && result == DBErrors::LOAD_OK)

@@ -6,7 +6,8 @@
 #ifndef BITCOIN_UTIL_MESSAGE_H
 #define BITCOIN_UTIL_MESSAGE_H
 
-#include <key.h> // For CKey
+#include <key.h>
+class CFalconKey; // For CKey
 #include <uint256.h>
 
 #include <string>
@@ -62,6 +63,14 @@ MessageVerificationResult MessageVerify(
  * @return true if signing was successful. */
 bool MessageSign(
     const CKey& privkey,
+    const std::string& message,
+    std::string& signature);
+
+/** Sign a message with a Falcon-512 private key.
+ * Produces Base64("WF2" || 897-byte pubkey || Falcon-512 signature over MessageHash(message)).
+ */
+bool MessageSignFalcon(
+    const CFalconKey& privkey,
     const std::string& message,
     std::string& signature);
 

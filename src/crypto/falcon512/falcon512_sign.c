@@ -12,9 +12,16 @@
 
 #define NONCELEN 40
 
+static void falcon_cleanse(void *ptr, size_t len) {
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+    while (len--) {
+        *p++ = 0;
+    }
+}
+
 int
-PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair(
-    uint8_t *pk, uint8_t *sk) {
+PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair_from_seed(
+    uint8_t *pk, uint8_t *sk, const uint8_t *seed, size_t seedlen) {
     union {
         uint8_t b[FALCON_KEYGEN_TEMP_9];
         uint64_t dummy_u64;
@@ -22,16 +29,18 @@ PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair(
     } tmp;
     int8_t f[512], g[512], F[512];
     uint16_t h[512];
-    unsigned char seed[48];
     inner_shake256_context rng;
     size_t u, v;
 
+    if (seed == NULL || seedlen != 48) {
+        return -1;
+    }
+
     /*
-     * Generate key pair.
+     * Generate key pair deterministically from the 48-byte seed via SHAKE256.
      */
-    randombytes(seed, sizeof seed);
     inner_shake256_init(&rng);
-    inner_shake256_inject(&rng, seed, sizeof seed);
+    inner_shake256_inject(&rng, seed, seedlen);
     inner_shake256_flip(&rng);
     PQCLEAN_FALCON512_CLEAN_keygen(&rng, f, g, F, NULL, h, 9, tmp.b);
     inner_shake256_ctx_release(&rng);
@@ -74,10 +83,31 @@ PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair(
             pk + 1, PQCLEAN_FALCON512_CLEAN_CRYPTO_PUBLICKEYBYTES - 1,
             h, 9);
     if (v != PQCLEAN_FALCON512_CLEAN_CRYPTO_PUBLICKEYBYTES - 1) {
+        falcon_cleanse(f, sizeof f);
+        falcon_cleanse(g, sizeof g);
+        falcon_cleanse(F, sizeof F);
+        falcon_cleanse(&tmp, sizeof tmp);
+        falcon_cleanse(&rng, sizeof rng);
         return -1;
     }
 
+    falcon_cleanse(f, sizeof f);
+    falcon_cleanse(g, sizeof g);
+    falcon_cleanse(F, sizeof F);
+    falcon_cleanse(&tmp, sizeof tmp);
+    falcon_cleanse(&rng, sizeof rng);
     return 0;
+}
+
+int
+PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair(
+    uint8_t *pk, uint8_t *sk) {
+    unsigned char seed[48];
+    int ret;
+    randombytes(seed, sizeof seed);
+    ret = PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair_from_seed(pk, sk, seed, sizeof seed);
+    falcon_cleanse(seed, sizeof seed);
+    return ret;
 }
 
 int

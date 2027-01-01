@@ -504,6 +504,7 @@ public:
     const std::map<CKeyID, int64_t>& GetAllReserveKeys() const { return m_pool_key_to_index; }
 
     std::set<CKeyID> GetKeys() const override;
+    std::set<WitnessV2Falcon512> GetFalconKeyIDs() const;
 };
 
 /** Wraps a LegacyScriptPubKeyMan so that it can be returned in a new unique_ptr. Does not provide privkeys */
@@ -532,6 +533,8 @@ private:
     using PubKeyMap = std::map<CPubKey, int32_t>; // Map of pubkeys involved in scripts to descriptor range index
     using CryptedKeyMap = std::map<CKeyID, std::pair<CPubKey, std::vector<unsigned char>>>;
     using KeyMap = std::map<CKeyID, CKey>;
+    using FalconKeyMap = std::map<WitnessV2Falcon512, CFalconKey>;
+    using CryptedFalconKeyMap = std::map<WitnessV2Falcon512, std::pair<CFalconPubKey, std::vector<unsigned char>>>;
 
     ScriptPubKeyMap m_map_script_pub_keys GUARDED_BY(cs_desc_man);
     PubKeyMap m_map_pubkeys GUARDED_BY(cs_desc_man);
@@ -541,13 +544,17 @@ private:
 
     KeyMap m_map_keys GUARDED_BY(cs_desc_man);
     CryptedKeyMap m_map_crypted_keys GUARDED_BY(cs_desc_man);
+    FalconKeyMap m_map_falcon_keys GUARDED_BY(cs_desc_man);
+    CryptedFalconKeyMap m_map_crypted_falcon_keys GUARDED_BY(cs_desc_man);
 
     //! keeps track of whether Unlock has run a thorough check before
     bool m_decryption_thoroughly_checked = false;
 
     bool AddDescriptorKeyWithDB(WalletBatch& batch, const CKey& key, const CPubKey &pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
+    bool AddDescriptorFalconKeyWithDB(WalletBatch& batch, const CFalconKey& key, const CFalconPubKey& pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
 
     KeyMap GetKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
+    FalconKeyMap GetFalconKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
 
     // Fetch the SigningProvider for the given script and optionally include private keys
     std::unique_ptr<FlatSigningProvider> GetSigningProvider(const CScript& script, bool include_private = false) const;
@@ -618,6 +625,9 @@ public:
 
     bool AddKey(const CKeyID& key_id, const CKey& key);
     bool AddCryptedKey(const CKeyID& key_id, const CPubKey& pubkey, const std::vector<unsigned char>& crypted_key);
+    bool AddFalconKey(const WitnessV2Falcon512& id, const CFalconKey& key);
+    bool AddCryptedFalconKey(const WitnessV2Falcon512& id, const CFalconPubKey& pubkey, const std::vector<unsigned char>& crypted_key);
+    bool AddDescriptorFalconKey(const CFalconKey& key, const CFalconPubKey& pubkey);
 
     bool HasWalletDescriptor(const WalletDescriptor& desc) const;
     void AddDescriptorKey(const CKey& key, const CPubKey &pubkey);
@@ -625,6 +635,8 @@ public:
 
     const WalletDescriptor GetWalletDescriptor() const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
     const std::vector<CScript> GetScriptPubKeys() const;
+    bool GetDescriptorString(std::string& out, bool priv) const;
+    bool GetFalconKeyForScript(const CScript& script, CFalconKey& key_out) const;
 };
 
 #endif // BITCOIN_WALLET_SCRIPTPUBKEYMAN_H

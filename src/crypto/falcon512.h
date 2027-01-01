@@ -164,6 +164,10 @@ public:
 
     /** Generate a fresh Falcon-512 keypair using WojakCoin Core's CSPRNG. */
     bool MakeNewKey();
+    /** Deterministically generate a Falcon-512 keypair from a 48-byte seed via SHAKE256. */
+    bool MakeDeterministicKey(Span<const unsigned char> seed48);
+    /** Deterministically derive a Falcon-512 keypair from a 32-byte BIP32 child key via HMAC-SHA512("WojakCoin/Falcon512KeyGen", key32). */
+    bool DeriveFromSeed32(Span<const unsigned char> key32);
 
     /** Load and validate a 1281-byte encoded Falcon-512 private key. */
     bool Set(Span<const unsigned char> data);
