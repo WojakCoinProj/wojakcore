@@ -70,8 +70,9 @@ struct Params {
     /** Block height at which Segwit (BIP141, BIP143 and BIP147) becomes active.
      * Note that segwit v0 script rules are enforced on all blocks except the
      * BIP 16 exception blocks. */
+    /** Block height at which SegWit (BIP 141/143/147) becomes active (mainnet: 288200, testnet/regtest: 0). */
     int SegwitHeight;
-    /** Block height at which Witness v2 Falcon-512 post-quantum signatures become active (requires SegWit). */
+    /** Block height at which Witness v2 Falcon-512 post-quantum signatures become active (requires SegWit; mainnet: 288200, testnet: 5000, regtest: 0). */
     int nFalcon512Height;
     /** Don't warn about unknown BIP 9 activations below this height.
      * This prevents us from warning about the CSV and segwit activations. */

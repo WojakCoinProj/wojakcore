@@ -4,6 +4,9 @@
 
 #include <bech32.h>
 #include <chainparams.h>
+#include <chain.h>
+#include <consensus/validation.h>
+#include <validation.h>
 #include <coins.h>
 #include <crypto/falcon512.h>
 #include <crypto/sha256.h>
@@ -152,16 +155,98 @@ BOOST_AUTO_TEST_CASE(falcon512_bech32m_addresses)
 BOOST_AUTO_TEST_CASE(falcon512_chainparams_activation)
 {
     const auto main_params = CreateChainParams(gArgs, CBaseChainParams::MAIN);
-    BOOST_CHECK_EQUAL(main_params->GetConsensus().SegwitHeight, std::numeric_limits<int>::max());
-    BOOST_CHECK_EQUAL(main_params->GetConsensus().nFalcon512Height, std::numeric_limits<int>::max());
+    BOOST_CHECK_EQUAL(main_params->GetConsensus().SegwitHeight, 288200);
+    BOOST_CHECK_EQUAL(main_params->GetConsensus().nFalcon512Height, 288200);
+    BOOST_CHECK(main_params->GetConsensus().vDeployments[Consensus::DEPLOYMENT_TAPROOT].nStartTime == Consensus::BIP9Deployment::NEVER_ACTIVE);
 
     const auto test_params = CreateChainParams(gArgs, CBaseChainParams::TESTNET);
     BOOST_CHECK_EQUAL(test_params->GetConsensus().SegwitHeight, 0);
-    BOOST_CHECK_EQUAL(test_params->GetConsensus().nFalcon512Height, 0);
+    BOOST_CHECK_EQUAL(test_params->GetConsensus().nFalcon512Height, 5000);
 
     const auto reg_params = CreateChainParams(gArgs, CBaseChainParams::REGTEST);
     BOOST_CHECK_EQUAL(reg_params->GetConsensus().SegwitHeight, 0);
     BOOST_CHECK_EQUAL(reg_params->GetConsensus().nFalcon512Height, 0);
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_mainnet_activation_flags_and_coinbase)
+{
+    const auto main_params = CreateChainParams(gArgs, CBaseChainParams::MAIN);
+    const Consensus::Params& cp = main_params->GetConsensus();
+    const int act_height = cp.nFalcon512Height;
+    BOOST_REQUIRE_EQUAL(act_height, 288200);
+    BOOST_REQUIRE_EQUAL(cp.SegwitHeight, 288200);
+
+    // Build synthetic block index chain around activation height: 288198 -> 288199 -> 288200 -> 288201
+    CBlockIndex idx_prev2, idx_prev1, idx_act, idx_post;
+    uint256 h288198 = uint256S("0000000000000000000000000000000000000000000000000000000000288198");
+    uint256 h288199 = uint256S("0000000000000000000000000000000000000000000000000000000000288199");
+    uint256 h288200 = uint256S("0000000000000000000000000000000000000000000000000000000000288200");
+    uint256 h288201 = uint256S("0000000000000000000000000000000000000000000000000000000000288201");
+    idx_prev2.nHeight = act_height - 2; idx_prev2.phashBlock = &h288198; idx_prev2.pprev = nullptr;
+    idx_prev1.nHeight = act_height - 1; idx_prev1.phashBlock = &h288199; idx_prev1.pprev = &idx_prev2;
+    idx_act.nHeight   = act_height;     idx_act.phashBlock   = &h288200; idx_act.pprev   = &idx_prev1;
+    idx_post.nHeight  = act_height + 1; idx_post.phashBlock  = &h288201; idx_post.pprev  = &idx_act;
+
+    // Below activation (height 288199): no WITNESS, no NULLDUMMY, no FALCON512, no TAPROOT
+    BOOST_CHECK(!IsWitnessEnabled(&idx_prev2, cp));
+    {
+        LOCK(cs_main);
+        const unsigned int flags_pre = GetBlockScriptFlags(&idx_prev1, cp);
+        BOOST_CHECK((flags_pre & SCRIPT_VERIFY_P2SH) != 0);
+        BOOST_CHECK((flags_pre & SCRIPT_VERIFY_WITNESS) == 0);
+        BOOST_CHECK((flags_pre & SCRIPT_VERIFY_NULLDUMMY) == 0);
+        BOOST_CHECK((flags_pre & SCRIPT_VERIFY_FALCON512) == 0);
+        BOOST_CHECK((flags_pre & SCRIPT_VERIFY_TAPROOT) == 0);
+    }
+
+    // At and above activation (height 288200 & 288201): WITNESS, NULLDUMMY, FALCON512 active; TAPROOT still inactive
+    BOOST_CHECK(IsWitnessEnabled(&idx_prev1, cp));
+    BOOST_CHECK(IsWitnessEnabled(&idx_act, cp));
+    {
+        LOCK(cs_main);
+        for (const CBlockIndex* p : {&idx_act, &idx_post}) {
+            const unsigned int flags_act = GetBlockScriptFlags(p, cp);
+            BOOST_CHECK((flags_act & SCRIPT_VERIFY_P2SH) != 0);
+            BOOST_CHECK((flags_act & SCRIPT_VERIFY_WITNESS) != 0);
+            BOOST_CHECK((flags_act & SCRIPT_VERIFY_NULLDUMMY) != 0);
+            BOOST_CHECK((flags_act & SCRIPT_VERIFY_FALCON512) != 0);
+            BOOST_CHECK((flags_act & SCRIPT_VERIFY_TAPROOT) == 0);
+        }
+    }
+
+    // Coinbase commitment + mainnet dev-fund outputs (vout[1]=LP, vout[2]=DevVault)
+    auto make_devfund_block = [&](int height) {
+        CBlock blk;
+        CMutableTransaction cb;
+        cb.vin.resize(1);
+        cb.vin[0].prevout.SetNull();
+        cb.vin[0].scriptSig = CScript() << height << OP_0;
+        const CAmount subsidy = 50 * COIN;
+        const CAmount lp = (subsidy * 8) / 100;
+        const CAmount dev = (subsidy * 2) / 100;
+        cb.vout.emplace_back(subsidy - lp - dev, CScript() << OP_TRUE);
+        cb.vout.emplace_back(lp, main_params->GetLPIncentiveScriptAtHeight(height));
+        cb.vout.emplace_back(dev, main_params->GetDevVaultScriptAtHeight(height));
+        blk.vtx.push_back(MakeTransactionRef(std::move(cb)));
+        return blk;
+    };
+
+    // Pre-activation block 288199: GenerateCoinbaseCommitment must NOT add witness commitment
+    CBlock blk_pre = make_devfund_block(act_height - 1);
+    const auto commit_pre = GenerateCoinbaseCommitment(blk_pre, &idx_prev2, cp);
+    BOOST_CHECK(commit_pre.empty());
+    BOOST_CHECK_EQUAL(blk_pre.vtx[0]->vout.size(), 3U);
+    BOOST_CHECK_EQUAL(GetWitnessCommitmentIndex(blk_pre), NO_WITNESS_COMMITMENT);
+
+    // Activation block 288200: GenerateCoinbaseCommitment appends vout[3] while keeping vout[1..2] intact
+    CBlock blk_act = make_devfund_block(act_height);
+    const auto commit_act = GenerateCoinbaseCommitment(blk_act, &idx_prev1, cp);
+    BOOST_CHECK(!commit_act.empty());
+    BOOST_CHECK_EQUAL(blk_act.vtx[0]->vout.size(), 4U);
+    BOOST_CHECK_EQUAL(GetWitnessCommitmentIndex(blk_act), 3);
+    BOOST_CHECK(blk_act.vtx[0]->vout[1].scriptPubKey == main_params->GetLPIncentiveScriptAtHeight(act_height));
+    BOOST_CHECK(blk_act.vtx[0]->vout[2].scriptPubKey == main_params->GetDevVaultScriptAtHeight(act_height));
+    BOOST_CHECK(blk_act.vtx[0]->HasWitness());
 }
 
 BOOST_AUTO_TEST_CASE(falcon512_consensus_and_policy)

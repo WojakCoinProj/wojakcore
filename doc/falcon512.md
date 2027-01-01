@@ -72,13 +72,24 @@ TaggedHash("WojakCoin/Falcon512Sighash",
 - Typical 1-in 2-out Falcon-512 spend witness is ~1,565 bytes, discounted by `WITNESS_SCALE_FACTOR = 4` (~392 vbytes witness + ~41 vbytes input base ≈ **~435 vbytes per input**, worst-case ~454 vbytes used for wallet fee estimation).
 - Sigop cost: **1 witness sigop** per Witness v2 Falcon-512 input (matching P2WPKH).
 
-## Activation Status
+## Activation Schedule
 
-| Network | `SegwitHeight` | `nFalcon512Height` | Status |
-|---|---|---|---|
-| **Mainnet** | `INT_MAX` | `INT_MAX` | **Inactive** (safe to merge; activation height to be set in a future release after ecosystem testing) |
-| **Testnet** | `0` | `0` | **Active** |
-| **Regtest** | `0` | `0` | **Active** |
+| Network | `SegwitHeight` | `nFalcon512Height` | Estimated Activation (PST) | Notes |
+|---|---|---|---|---|
+| **Mainnet** | `288200` | `288200` | **~Thu Jan 21, 2027, ~12:55 PM PST** | Computed from tip `273,360` at post-273600 120 s/block target (+14,840 blocks ≈ 20.6 days). Activates SegWit (BIP 141/143/147) and Witness v2 Falcon-512 together. Taproot remains `NEVER_ACTIVE`. |
+| **Testnet** | `0` | `5000` | **~Thu Jan 7, 2027** (~1 week from genesis at 120 s/block) | No live public WojakCoin testnet currently exists (`vSeeds`/`vFixedSeeds` empty); minimum-difficulty rules make testnet wall-clock timing approximate. |
+| **Regtest** | `0` | `0` | Immediate (no real clock) | Default `0` keeps unit/functional tests working; override with `-segwitheight=<n>` and `-falcon512height=<n>`. |
+
+### SegWit Activation on Mainnet (`288200`)
+Because Witness v2 Falcon-512 requires SegWit witness serialization and coinbase witness commitments, mainnet activates **SegWit (BIP 141/143/147)** and **Falcon-512** simultaneously at height `288200`:
+- **Pre-activation (`< 288200`):** `GetBlockScriptFlags` omits `SCRIPT_VERIFY_WITNESS`, `SCRIPT_VERIFY_NULLDUMMY`, and `SCRIPT_VERIFY_FALCON512`; mempool rejects witness transactions (`no-witness-yet`); `getblocktemplate` omits `!segwit` and `default_witness_commitment`; `CWallet::SanitizeOutputType` downgrades `bech32`, `p2sh-segwit`, and `falcon512` requests to legacy base58 addresses.
+- **At & after `288200`:** `SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_NULLDUMMY | SCRIPT_VERIFY_FALCON512` are enforced; coinbase witness commitment (`OP_RETURN 0xaa21a9ed...`) is appended as `vout[3]` after the miner payout (`vout[0]`) and dev-fund outputs (`vout[1]` 8% LP, `vout[2]` 2% Dev Vault); `getblocktemplate` adds `"!segwit"` to `rules`, `weightlimit: 4000000`, and `default_witness_commitment` while `foundation` continues to list only `vout[1..2]`.
+
+### Mainnet Rollout Checklist (Before Block `288200`)
+1. **Mining pools (Mining-Dutch, heliospool, RT-POOL, zpool, etc.):** Upgrade to the Falcon-512 release AND ensure Stratum/coinbase builders pass `{"rules": ["segwit"]}` to `getblocktemplate` and include `default_witness_commitment` (plus the 32-byte coinbase witness nonce) whenever mining blocks with witness transactions at height `>= 288200`, while preserving `vout[1]` (LP) and `vout[2]` (Dev Vault).
+2. **Exchanges (NonKYC, etc.):** Upgrade full nodes before `288200` so SegWit/Falcon-512 deposits are fully validated (un-upgraded nodes do not enforce SegWit or Falcon-512 rules).
+3. **Block explorers & indexers (DedooExplorer, mempool.wojakcoin.cash, wojak-indexer):** Upgrade nodes and ensure witness serialization + Bech32m `wj1z...` address decoding are supported.
+4. **Electrum servers:** Upgrade backing `wojakcoind` nodes before `288200`.
 
 ## Wallet & RPC Usage (Testnet / Regtest)
 

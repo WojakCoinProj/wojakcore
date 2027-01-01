@@ -11,23 +11,25 @@ from test_framework.blocktools import (
     create_block,
     create_coinbase,
 )
-from test_framework.messages import CBlock, CTransaction, FromHex, ToHex
+from test_framework.messages import CBlock, CTransaction, CTxInWitness, FromHex, ToHex
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class Falcon512Test(BitcoinTestFramework):
     def set_test_params(self):
-        self.num_nodes = 2
+        self.num_nodes = 3
         self.setup_clean_chain = True
         self.extra_args = [
             ["-conf=bitcoin.conf"],
-            ["-conf=bitcoin.conf", "-falcon512height=120"],
+            ["-conf=bitcoin.conf", "-segwitheight=120", "-falcon512height=120"],
+            ["-conf=bitcoin.conf", "-segwitheight=120", "-falcon512height=120"],
         ]
 
     def setup_network(self):
-        # Keep node 0 (height-0 activation) and node 1 (height-120 activation) disconnected
+        # Keep node 0 (height-0 activation) isolated; connect node 1 and node 2 (height-120 activation)
         self.setup_nodes()
+        self.connect_nodes(1, 2)
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -234,15 +236,43 @@ class Falcon512Test(BitcoinTestFramework):
         n1_leg = n1.getnewaddress("n1_leg", "legacy")
         n1.generatetoaddress(105, n1_leg)
 
-        # Pre-activation (< 120): getnewaddress "falcon512" must downgrade to legacy (SanitizeOutputType)
+        # Pre-activation (< 120): both "falcon512" and "bech32" must downgrade to legacy (SanitizeOutputType)
         pre_addr = n1.getnewaddress("pre", "falcon512")
         assert not pre_addr.startswith("wjrt1z"), f"Expected legacy fallback before activation, got {pre_addr}"
+        pre_b32 = n1.getnewaddress("pre_b32", "bech32")
+        assert not pre_b32.startswith("wjrt1q"), f"Expected legacy fallback for bech32 before SegWit, got {pre_b32}"
+
+        # Pre-activation getblocktemplate must NOT advertise !segwit or default_witness_commitment
+        gbt_pre = n1.getblocktemplate({"rules": ["segwit"]})
+        assert "!segwit" not in gbt_pre["rules"], f"Unexpected !segwit rule before activation: {gbt_pre['rules']}"
+        assert "default_witness_commitment" not in gbt_pre, "Unexpected default_witness_commitment before activation"
+        assert len(gbt_pre["foundation"]) == 2, f"Expected 2 dev-fund foundation entries, got {gbt_pre['foundation']}"
+
+        # Pre-activation mempool must reject any transaction carrying witness data ("no-witness-yet")
+        # Construct a dummy witness tx spending a confirmed legacy UTXO on node 1
+        u_leg_n1 = n1.listunspent()[0]
+        raw_wit_pre = n1.createrawtransaction(
+            [{"txid": u_leg_n1["txid"], "vout": u_leg_n1["vout"]}],
+            {n1_leg: Decimal(str(u_leg_n1["amount"])) - Decimal("0.01")},
+        )
+        signed_wit_pre = n1.signrawtransactionwithwallet(raw_wit_pre)
+        tx_wit_pre = FromHex(CTransaction(), signed_wit_pre["hex"])
+        tx_wit_pre.wit.vtxinwit.append(tx_wit_pre.wit.vtxinwit[0] if tx_wit_pre.wit.vtxinwit else None)
+        tx_wit_pre.wit.vtxinwit = [CTxInWitness()]
+        tx_wit_pre.wit.vtxinwit[0].scriptWitness.stack = [b"\x01"]
+        tx_wit_pre.rehash()
+        assert_raises_rpc_error(-26, "no-witness-yet", n1.sendrawtransaction, ToHex(tx_wit_pre))
 
         # Advance to height 120 (activation height)
         n1.generatetoaddress(120 - n1.getblockcount(), n1_leg)
         assert_equal(n1.getblockcount(), 120)
 
-        # At height 120: Falcon-512 is active, getnewaddress returns wjrt1z...
+        # At height 120: SegWit + Falcon-512 active; GBT advertises !segwit, default_witness_commitment, and foundation
+        gbt_act = n1.getblocktemplate({"rules": ["segwit"]})
+        assert "!segwit" in gbt_act["rules"], f"Expected !segwit rule at height 120: {gbt_act['rules']}"
+        assert "default_witness_commitment" in gbt_act, "Expected default_witness_commitment at height 120"
+        assert len(gbt_act["foundation"]) == 2, f"Expected 2 dev-fund foundation entries alongside witness commitment, got {gbt_act['foundation']}"
+
         act_addr = n1.getnewaddress("act", "falcon512")
         assert act_addr.startswith("wjrt1z"), f"Expected wjrt1z... at height 120, got {act_addr}"
 
