@@ -218,9 +218,22 @@ BOOST_FIXTURE_TEST_CASE(checkinputs_test, TestChain100Setup)
         ValidateCheckInputsForAllFlags(CTransaction(spend_tx), SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_LOW_S | SCRIPT_VERIFY_STRICTENC, false);
     }
 
-    // And if we produce a block with this tx, it should be valid (DERSIG not
-    // enabled yet), even though there's no cache entry.
+    // WojakCoin regtest activates BIP66 (DERSIG) at height 0, so a block with the
+    // non-DER spend_tx must be rejected. Verify that, then re-sign with a valid DER
+    // signature and mine it so the remaining P2SH/CLTV/CSV/witness tests can proceed.
     CBlock block;
+    {
+        CBlock rejected_block = CreateAndProcessBlock({spend_tx}, p2pk_scriptPubKey);
+        LOCK(cs_main);
+        BOOST_CHECK(::ChainActive().Tip()->GetBlockHash() != rejected_block.GetHash());
+    }
+    {
+        std::vector<unsigned char> vchSig;
+        uint256 hash = SignatureHash(p2pk_scriptPubKey, spend_tx, 0, SIGHASH_ALL, 0, SigVersion::BASE);
+        BOOST_CHECK(coinbaseKey.Sign(hash, vchSig));
+        vchSig.push_back((unsigned char)SIGHASH_ALL);
+        spend_tx.vin[0].scriptSig = CScript() << vchSig;
+    }
 
     block = CreateAndProcessBlock({spend_tx}, p2pk_scriptPubKey);
     LOCK(cs_main);
