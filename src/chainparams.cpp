@@ -80,6 +80,10 @@ public:
         consensus.nAsertHalfLife = 3 * 60 * 60;           // 3 hours — normal mining stability
         consensus.nAsertRttStartDelay = 15 * 60 + 2 * 60; // unused while nAsertRttHalfLife == 0
         consensus.nAsertRttHalfLife = 0;                  // RTT disabled on mainnet
+        // DAA V3.1: faster 45m ASERT half-life anchored at 273599 (est. Fri Jan 1, 2027 ~10:48 AM PST).
+        // Pure ASERT (RTT remains 0) so Stratum nTime-rolling never triggers bad-diffbits.
+        consensus.nAsertV2ActivationHeight = 273600;
+        consensus.nAsertV2HalfLife = 45 * 60;             // 45 minutes (2700s = 22.5 blocks)
         consensus.nMaxReorgDepth = 20;
         consensus.nReorgLimitActivationHeight = 151600;
         consensus.nMaxFutureBlockTimeActivationHeight = 190000;
@@ -190,6 +194,8 @@ public:
         consensus.nAsertHalfLife = 3 * 60 * 60;
         consensus.nAsertRttStartDelay = 15 * 60 + 2 * 60;
         consensus.nAsertRttHalfLife = 15 * 60;
+        consensus.nAsertV2ActivationHeight = -1;
+        consensus.nAsertV2HalfLife = 45 * 60;
         consensus.nMaxReorgDepth = 200;
         consensus.nReorgLimitActivationHeight = 0;
         consensus.nMaxFutureBlockTimeActivationHeight = 0;
@@ -284,6 +290,8 @@ public:
         consensus.nAsertHalfLife = 3 * 60 * 60;
         consensus.nAsertRttStartDelay = 15 * 60 + 2 * 60;
         consensus.nAsertRttHalfLife = 15 * 60;
+        consensus.nAsertV2ActivationHeight = -1;
+        consensus.nAsertV2HalfLife = 45 * 60;
         consensus.nMaxReorgDepth = 0;
         consensus.nReorgLimitActivationHeight = 0;
         consensus.nMaxFutureBlockTimeActivationHeight = 0;

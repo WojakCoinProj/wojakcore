@@ -87,3 +87,27 @@ else:
 - BCH **aserti3-2d** (absolute ASERT integer math)
 - zawy12 difficulty-algorithms discussions (ASERT preferred over clamped SMA; continuous limits are harmful) — used selectively; **not** as a mandate for ultra-short τ on small coins
 - Wojak V2 stall history (~29 min after 176499) — motivates delayed RTT, not continuous RTT
+
+---
+
+## DAA V3.1 — Faster 45-Minute ASERT Half-Life (Height 273600)
+
+### Motivation
+
+Live mainnet observation after the height **271000** activation showed why a **3-hour** half-life is too sluggish for WojakCoin's hashrate profile:
+
+- When a dominant pool (~70% hashrate) dropped off at height 271000, difficulty took **~6.5 hours** (80 blocks, 271000–271079) to descend from 27.5M to 12.2M, producing 9 of the 10 gaps >10 minutes (max 25.1m).
+- Once difficulty settled (blocks 271080–271171), average block spacing converged to **121.9s** with only one 10.2m gap—confirming ASERT itself works as designed, and that recovery speed was the bottleneck.
+
+### Parameters
+
+- **Activation height (mainnet):** `nAsertV2ActivationHeight = 273600` (est. Friday, Jan 1, 2027 (~10:48 AM PST))
+- **Anchor:** block `273599` (parent timestamp = block `273598`)
+- **Half-life:** `nAsertV2HalfLife = 2700 s` (**45 minutes** = 22.5 blocks)
+- **RTT layer:** remains disabled on mainnet (`nAsertRttHalfLife = 0`)
+
+### Why 45 minutes and why RTT stays off on mainnet
+
+- Cuts recovery time after a 70% hashrate drop nearly **3×** (7.8h → 2.7h) and cuts >10-minute gaps during recovery by more than half (7.4 → 3.2), while keeping constant-hash variance virtually unchanged (SD 122.2s vs 120.7s) and avoiding the profit-hopping oscillation seen at ≤30m.
+- Keeping RTT disabled on mainnet ensures `nBits` depends **only** on `pindexLast` and never on candidate `pblock->nTime`. Stratum pools and ASICs routinely roll `nTime` forward between `getblocktemplate` polls; any time-dependent `nBits` would cause `bad-diffbits` rejections during stalls even after fixing `UpdateTime()`. (`UpdateTime()` in `src/miner.cpp` is still updated to refresh `nBits` whenever `nAsertRttHalfLife > 0` for testnet/regtest hygiene.)
+- Blocks before `271000` remain under legacy/V2 rules; blocks `271000..273599` remain bit-for-bit under 3h ASERT anchored at `270999`.

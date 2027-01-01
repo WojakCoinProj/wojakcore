@@ -118,6 +118,20 @@ struct Params {
      * nAsertRttStartDelay. 0 disables RTT entirely (pure baseline ASERT).
      */
     int64_t nAsertRttHalfLife;
+    /**
+     * WojakCoin: Height of the first block whose nBits use the faster ASERT
+     * half-life (nAsertV2HalfLife) anchored at (nAsertV2ActivationHeight - 1).
+     * Blocks in [nAsertActivationHeight, nAsertV2ActivationHeight - 1] remain
+     * validated under nAsertHalfLife (3h) and anchor (nAsertActivationHeight - 1).
+     * Mainnet: 273600 (est. Friday, Jan 1, 2027 (~10:48 AM PST)). Negative = disabled.
+     */
+    int nAsertV2ActivationHeight;
+    /**
+     * Faster absolute ASERT half-life (seconds) active from nAsertV2ActivationHeight.
+     * 45 minutes (2700s = 22.5 blocks) cuts recovery time after large hashrate drops
+     * ~3x compared to 3h while keeping constant-hash variance and hopping stability intact.
+     */
+    int64_t nAsertV2HalfLife;
     /** WojakCoin: Maximum reorg depth allowed */
     int nMaxReorgDepth;
     /** WojakCoin: Height at which reorg limit activates */
