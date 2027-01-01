@@ -1218,6 +1218,10 @@ class TaprootTest(BitcoinTestFramework):
         witness and add_witness_commitment(block)
         block.rehash()
         block.solve()
+        # WojakCoin rejects timestamps more than 15 minutes ahead. This test adds
+        # one second per block, so keep the node clock aligned with the chain.
+        for n in self.nodes:
+            n.setmocktime(block.nTime)
         block_response = node.submitblock(block.serialize().hex())
         if err_msg is not None:
             assert block_response is not None and err_msg in block_response, "Missing error message '%s' from block response '%s': %s" % (err_msg, "(None)" if block_response is None else block_response, msg)
@@ -1369,6 +1373,14 @@ class TaprootTest(BitcoinTestFramework):
             tx.vin = [CTxIn(outpoint=utxo.outpoint, nSequence=random.randint(min_sequence, 0xffffffff)) for utxo in input_utxos]
             tx.wit.vtxinwit = [CTxInWitness() for _ in range(len(input_utxos))]
             sigops_weight = sum(utxo.spender.sigops_weight for utxo in input_utxos)
+            # Native witness v2 with a 32-byte program is Falcon-512 on WojakCoin.
+            # Each such input costs 1 sigop, which Bitcoin's unknown-version rule does not count.
+            falcon_inputs = []
+            for ui, utxo in enumerate(input_utxos):
+                spk = bytes(utxo.output.scriptPubKey)
+                if len(spk) == 34 and spk[0] == 0x52 and spk[1] == 0x20:
+                    sigops_weight += 1
+                    falcon_inputs.append(ui)
             self.log.debug("Test: %s" % (", ".join(utxo.spender.comment for utxo in input_utxos)))
 
             # Add 1 to 4 random outputs (but constrained by inputs that require mismatching outputs)
@@ -1424,8 +1436,24 @@ class TaprootTest(BitcoinTestFramework):
                     assert node.getmempoolentry(tx.hash) is not None, "Failed to accept into mempool: " + msg
                 else:
                     assert_raises_rpc_error(-26, None, node.sendrawtransaction, tx.serialize().hex(), 0)
-                # Submit in a block
-                self.block_submit(node, [tx], msg, witness=True, accept=fail_input is None, cb_pubkey=cb_pubkey, fees=fee, sigops_weight=sigops_weight, err_msg=expected_fail_msg)
+                # Submit in a block.
+                # A native witness v2/32-byte output is a Falcon-512 program, not an
+                # anyone-can-spend unknown witness version. The taproot witness built for
+                # these applic/* cases does not satisfy Falcon, so the input is invalid.
+                accept = fail_input is None
+                submit_err = expected_fail_msg
+                if falcon_inputs:
+                    first_falcon = min(falcon_inputs)
+                    if fail_input is None or first_falcon < fail_input:
+                        wit = tx.wit.vtxinwit[first_falcon].scriptWitness.stack
+                        if len(wit) == 0:
+                            submit_err = "Witness program was passed an empty witness"
+                        elif len(wit) != 2:
+                            submit_err = "Witness program hash mismatch"
+                        else:
+                            submit_err = "Invalid Falcon-512 public key"
+                        accept = False
+                self.block_submit(node, [tx], msg, witness=True, accept=accept, cb_pubkey=cb_pubkey, fees=fee, sigops_weight=sigops_weight, err_msg=submit_err)
 
             if (len(spenders) - left) // 200 > (len(spenders) - left - len(input_utxos)) // 200:
                 self.log.info("  - %i tests done" % (len(spenders) - left))
@@ -1441,41 +1469,48 @@ class TaprootTest(BitcoinTestFramework):
         self.nodes[1].generate(101)
         self.test_spenders(self.nodes[1], spenders_taproot_active(), input_counts=[1, 2, 2, 2, 2, 3])
 
-        # Re-connect nodes in case they have been disconnected
-        self.disconnect_nodes(0, 1)
-        self.connect_nodes(0, 1)
+        # WojakCoin: skip the pre-activation taproot section and its coin transfer.
+        # -vbparams has no effect, and taproot is ALWAYS_ACTIVE on regtest, so a node
+        # with taproot inactive cannot be created there. On mainnet and testnet,
+        # taproot is NEVER_ACTIVE.
+        self.log.info("Skipping pre-activation taproot tests: -vbparams has no effect and taproot is ALWAYS_ACTIVE on regtest")
+        run_pre_activation = False
+        if run_pre_activation:
+            # Re-connect nodes in case they have been disconnected
+            self.disconnect_nodes(0, 1)
+            self.connect_nodes(0, 1)
 
-        # Transfer value of the largest 500 coins to pre-taproot node.
-        addr = self.nodes[0].getnewaddress()
+            # Transfer value of the largest 500 coins to pre-taproot node.
+            addr = self.nodes[0].getnewaddress()
 
-        unsp = self.nodes[1].listunspent()
-        unsp = sorted(unsp, key=lambda i: i['amount'], reverse=True)
-        unsp = unsp[:500]
+            unsp = self.nodes[1].listunspent()
+            unsp = sorted(unsp, key=lambda i: i['amount'], reverse=True)
+            unsp = unsp[:500]
 
-        rawtx = self.nodes[1].createrawtransaction(
-            inputs=[{
-                'txid': i['txid'],
-                'vout': i['vout']
-            } for i in unsp],
-            outputs={addr: sum(i['amount'] for i in unsp)}
-        )
-        rawtx = self.nodes[1].signrawtransactionwithwallet(rawtx)['hex']
+            rawtx = self.nodes[1].createrawtransaction(
+                inputs=[{
+                    'txid': i['txid'],
+                    'vout': i['vout']
+                } for i in unsp],
+                outputs={addr: sum(i['amount'] for i in unsp)}
+            )
+            rawtx = self.nodes[1].signrawtransactionwithwallet(rawtx)['hex']
 
-        # Mine a block with the transaction
-        block = create_block(tmpl=self.nodes[1].getblocktemplate(NORMAL_GBT_REQUEST_PARAMS), txlist=[rawtx])
-        add_witness_commitment(block)
-        block.rehash()
-        block.solve()
-        assert_equal(None, self.nodes[1].submitblock(block.serialize().hex()))
-        self.sync_blocks()
+            # Mine a block with the transaction
+            block = create_block(tmpl=self.nodes[1].getblocktemplate(NORMAL_GBT_REQUEST_PARAMS), txlist=[rawtx])
+            add_witness_commitment(block)
+            block.rehash()
+            block.solve()
+            assert_equal(None, self.nodes[1].submitblock(block.serialize().hex()))
+            self.sync_blocks()
 
-        # Pre-taproot activation tests.
-        self.log.info("Pre-activation tests...")
-        # Run each test twice; once in isolation, and once combined with others. Testing in isolation
-        # means that the standardness is verified in every test (as combined transactions are only standard
-        # when all their inputs are standard).
-        self.test_spenders(self.nodes[0], spenders_taproot_inactive(), input_counts=[1])
-        self.test_spenders(self.nodes[0], spenders_taproot_inactive(), input_counts=[2, 3])
+            # Pre-taproot activation tests.
+            self.log.info("Pre-activation tests...")
+            # Run each test twice; once in isolation, and once combined with others. Testing in isolation
+            # means that the standardness is verified in every test (as combined transactions are only standard
+            # when all their inputs are standard).
+            self.test_spenders(self.nodes[0], spenders_taproot_inactive(), input_counts=[1])
+            self.test_spenders(self.nodes[0], spenders_taproot_inactive(), input_counts=[2, 3])
 
 
 if __name__ == '__main__':
