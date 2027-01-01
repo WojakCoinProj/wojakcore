@@ -16,7 +16,7 @@ from test_framework.util import (
     assert_equal,
 )
 
-DERSIG_HEIGHT = 1251
+DERSIG_HEIGHT = 0  # WojakCoin regtest buries BIP66 at height 0
 
 
 # A canonical signature consists of:
@@ -61,37 +61,20 @@ class BIP66Test(BitcoinTestFramework):
     def run_test(self):
         peer = self.nodes[0].add_p2p_connection(P2PInterface())
 
-        self.test_dersig_info(is_active=False)
+        self.test_dersig_info(is_active=True)
 
-        self.log.info("Mining %d blocks", DERSIG_HEIGHT - 2)
-        self.coinbase_txids = [self.nodes[0].getblock(b)['tx'][0] for b in self.nodes[0].generate(DERSIG_HEIGHT - 2)]
+        # BIP66 is buried at height 0, so there is no pre-activation chain.
+        # Mine past coinbase maturity and exercise the active rules only.
+        self.log.info("Mining blocks so coinbases are mature")
+        self.coinbase_txids = [self.nodes[0].getblock(b)['tx'][0] for b in self.nodes[0].generate(25)]
         self.nodeaddress = self.nodes[0].getnewaddress()
 
-        self.log.info("Test that a transaction with non-DER signature can still appear in a block")
-
-        spendtx = create_transaction(self.nodes[0], self.coinbase_txids[0],
-                self.nodeaddress, amount=1.0)
-        unDERify(spendtx)
-        spendtx.rehash()
-
-        tip = self.nodes[0].getbestblockhash()
-        block_time = self.nodes[0].getblockheader(tip)['mediantime'] + 1
-        block = create_block(int(tip, 16), create_coinbase(DERSIG_HEIGHT - 1), block_time)
-        block.nVersion = 2
-        block.vtx.append(spendtx)
-        block.hashMerkleRoot = block.calc_merkle_root()
-        block.rehash()
-        block.solve()
-
-        self.test_dersig_info(is_active=False)  # Not active as of current tip and next block does not need to obey rules
-        peer.send_and_ping(msg_block(block))
-        self.test_dersig_info(is_active=True)  # Not active as of current tip, but next block must obey rules
-        assert_equal(self.nodes[0].getbestblockhash(), block.hash)
-
-        self.log.info("Test that blocks must now be at least version 3")
-        tip = block.sha256
-        block_time += 1
-        block = create_block(tip, create_coinbase(DERSIG_HEIGHT), block_time)
+        self.log.info("Test that blocks must be at least version 3")
+        tiphex = self.nodes[0].getbestblockhash()
+        tip = int(tiphex, 16)
+        block_time = self.nodes[0].getblockheader(tiphex)['mediantime'] + 1
+        height = self.nodes[0].getblockcount() + 1
+        block = create_block(tip, create_coinbase(height), block_time)
         block.nVersion = 2
         block.rehash()
         block.solve()
@@ -102,7 +85,7 @@ class BIP66Test(BitcoinTestFramework):
             peer.sync_with_ping()
 
         self.log.info("Test that transactions with non-DER signatures cannot appear in a block")
-        block.nVersion = 3
+        block.nVersion = 4  # BIP65 is buried at 0, so blocks must be version 4
 
         spendtx = create_transaction(self.nodes[0], self.coinbase_txids[1],
                 self.nodeaddress, amount=1.0)

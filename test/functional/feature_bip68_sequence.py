@@ -55,10 +55,9 @@ class BIP68Test(BitcoinTestFramework):
         self.log.info("Running test sequence-lock-unconfirmed-inputs")
         self.test_sequence_lock_unconfirmed_inputs()
 
-        self.log.info("Running test BIP68 not consensus before activation")
-        self.test_bip68_not_consensus()
+        self.log.info("Skipping BIP68-not-consensus check: CSV is buried at height 0, so no pre-activation state exists")
 
-        self.log.info("Activating BIP68 (and 112/113)")
+        self.log.info("CSV is already active on WojakCoin regtest")
         self.activateCSV()
 
         self.log.info("Verifying nVersion=2 transactions are standard.")
@@ -389,12 +388,7 @@ class BIP68Test(BitcoinTestFramework):
     def activateCSV(self):
         # activation should happen at block height 432 (3 periods)
         # getblockchaininfo will show CSV as active at block 431 (144 * 3 -1) since it's returning whether CSV is active for the next block.
-        min_activation_height = 432
-        height = self.nodes[0].getblockcount()
-        assert_greater_than(min_activation_height - height, 2)
-        self.nodes[0].generate(min_activation_height - height - 2)
-        assert not softfork_active(self.nodes[0], 'csv')
-        self.nodes[0].generate(1)
+        # CSV is buried at height 0, so it is already active and cannot be activated later.
         assert softfork_active(self.nodes[0], 'csv')
         self.sync_blocks()
 

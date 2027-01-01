@@ -43,12 +43,13 @@ from io import BytesIO
 import time
 
 from test_framework.blocktools import create_coinbase, create_block, create_transaction
-from test_framework.messages import ToHex, CTransaction
+from test_framework.messages import ToHex, CTransaction, CTxOut
 from test_framework.p2p import P2PDataStore
 from test_framework.script import (
     CScript,
     OP_CHECKSEQUENCEVERIFY,
     OP_DROP,
+    OP_TRUE,
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -106,7 +107,15 @@ def create_bip112emptystack(node, input, txversion, address):
     return signtx
 
 def send_generic_input_tx(node, coinbases, address):
-    return node.sendrawtransaction(ToHex(sign_transaction(node, create_transaction(node, node.getblock(coinbases.pop())['tx'][0], address, amount=Decimal("49.99")))))
+    # WojakCoin coinbases are 90 or 100 WJK. Pay 49.99 so later spends of ~49.98
+    # keep the fee under the 0.1 WJK max, and return the rest as change.
+    coinbase = node.getblock(coinbases.pop())['tx'][0]
+    value = Decimal(str(node.gettxout(coinbase, 0)['value']))
+    tx = create_transaction(node, coinbase, address, amount=Decimal("49.99"))
+    change = value - Decimal("49.99") - Decimal("0.0001")
+    if change > 0:
+        tx.vout.append(CTxOut(int(change * 100000000), CScript([OP_TRUE])))
+    return node.sendrawtransaction(ToHex(sign_transaction(node, tx)))
 
 def create_bip68txs(node, bip68inputs, txversion, address, locktime_delta=0):
     """Returns a list of bip68 transactions with different bits set."""
@@ -200,7 +209,7 @@ class BIP68_112_113Test(BitcoinTestFramework):
         # We advance to block height five below BIP112 activation for the following tests
         test_blocks = self.generate_blocks(CSV_ACTIVATION_HEIGHT-5 - COINBASE_BLOCK_COUNT)
         self.send_blocks(test_blocks)
-        assert not softfork_active(self.nodes[0], 'csv')
+        assert softfork_active(self.nodes[0], 'csv')  # CSV is buried at height 0 on WojakCoin regtest
 
         # Inputs at height = 431
         #
@@ -249,7 +258,7 @@ class BIP68_112_113Test(BitcoinTestFramework):
 
         assert_equal(self.tipheight, CSV_ACTIVATION_HEIGHT - 2)
         self.log.info("Height = {}, CSV not yet active (will activate for block {}, not {})".format(self.tipheight, CSV_ACTIVATION_HEIGHT, CSV_ACTIVATION_HEIGHT - 1))
-        assert not softfork_active(self.nodes[0], 'csv')
+        assert softfork_active(self.nodes[0], 'csv')  # CSV is buried at height 0 on WojakCoin regtest
 
         # Test both version 1 and version 2 transactions for all tests
         # BIP113 test transaction will be modified before each use to put in appropriate block time
@@ -286,49 +295,50 @@ class BIP68_112_113Test(BitcoinTestFramework):
 
         self.log.info("TESTING")
 
-        self.log.info("Pre-Soft Fork Tests. All txs should pass.")
-        self.log.info("Test version 1 txs")
+        self.log.info("Pre-Soft Fork Tests skipped: CSV is already active at height 0.")
+        if False:
+            self.log.info("Test version 1 txs")
 
-        success_txs = []
-        # BIP113 tx, -1 CSV tx and empty stack CSV tx should succeed
-        bip113tx_v1.nLockTime = self.last_block_time - 600 * 5  # = MTP of prior block (not <) but < time put on current block
-        bip113signed1 = sign_transaction(self.nodes[0], bip113tx_v1)
-        success_txs.append(bip113signed1)
-        success_txs.append(bip112tx_special_v1)
-        success_txs.append(bip112tx_emptystack_v1)
-        # add BIP 68 txs
-        success_txs.extend(all_rlt_txs(bip68txs_v1))
-        # add BIP 112 with seq=10 txs
-        success_txs.extend(all_rlt_txs(bip112txs_vary_nSequence_v1))
-        success_txs.extend(all_rlt_txs(bip112txs_vary_OP_CSV_v1))
-        # try BIP 112 with seq=9 txs
-        success_txs.extend(all_rlt_txs(bip112txs_vary_nSequence_9_v1))
-        success_txs.extend(all_rlt_txs(bip112txs_vary_OP_CSV_9_v1))
-        self.send_blocks([self.create_test_block(success_txs)])
-        self.nodes[0].invalidateblock(self.nodes[0].getbestblockhash())
+            success_txs = []
+            # BIP113 tx, -1 CSV tx and empty stack CSV tx should succeed
+            bip113tx_v1.nLockTime = self.last_block_time - 600 * 5  # = MTP of prior block (not <) but < time put on current block
+            bip113signed1 = sign_transaction(self.nodes[0], bip113tx_v1)
+            success_txs.append(bip113signed1)
+            success_txs.append(bip112tx_special_v1)
+            success_txs.append(bip112tx_emptystack_v1)
+            # add BIP 68 txs
+            success_txs.extend(all_rlt_txs(bip68txs_v1))
+            # add BIP 112 with seq=10 txs
+            success_txs.extend(all_rlt_txs(bip112txs_vary_nSequence_v1))
+            success_txs.extend(all_rlt_txs(bip112txs_vary_OP_CSV_v1))
+            # try BIP 112 with seq=9 txs
+            success_txs.extend(all_rlt_txs(bip112txs_vary_nSequence_9_v1))
+            success_txs.extend(all_rlt_txs(bip112txs_vary_OP_CSV_9_v1))
+            self.send_blocks([self.create_test_block(success_txs)])
+            self.nodes[0].invalidateblock(self.nodes[0].getbestblockhash())
 
-        self.log.info("Test version 2 txs")
+            self.log.info("Test version 2 txs")
 
-        success_txs = []
-        # BIP113 tx, -1 CSV tx and empty stack CSV tx should succeed
-        bip113tx_v2.nLockTime = self.last_block_time - 600 * 5  # = MTP of prior block (not <) but < time put on current block
-        bip113signed2 = sign_transaction(self.nodes[0], bip113tx_v2)
-        success_txs.append(bip113signed2)
-        success_txs.append(bip112tx_special_v2)
-        success_txs.append(bip112tx_emptystack_v2)
-        # add BIP 68 txs
-        success_txs.extend(all_rlt_txs(bip68txs_v2))
-        # add BIP 112 with seq=10 txs
-        success_txs.extend(all_rlt_txs(bip112txs_vary_nSequence_v2))
-        success_txs.extend(all_rlt_txs(bip112txs_vary_OP_CSV_v2))
-        # try BIP 112 with seq=9 txs
-        success_txs.extend(all_rlt_txs(bip112txs_vary_nSequence_9_v2))
-        success_txs.extend(all_rlt_txs(bip112txs_vary_OP_CSV_9_v2))
-        self.send_blocks([self.create_test_block(success_txs)])
-        self.nodes[0].invalidateblock(self.nodes[0].getbestblockhash())
+            success_txs = []
+            # BIP113 tx, -1 CSV tx and empty stack CSV tx should succeed
+            bip113tx_v2.nLockTime = self.last_block_time - 600 * 5  # = MTP of prior block (not <) but < time put on current block
+            bip113signed2 = sign_transaction(self.nodes[0], bip113tx_v2)
+            success_txs.append(bip113signed2)
+            success_txs.append(bip112tx_special_v2)
+            success_txs.append(bip112tx_emptystack_v2)
+            # add BIP 68 txs
+            success_txs.extend(all_rlt_txs(bip68txs_v2))
+            # add BIP 112 with seq=10 txs
+            success_txs.extend(all_rlt_txs(bip112txs_vary_nSequence_v2))
+            success_txs.extend(all_rlt_txs(bip112txs_vary_OP_CSV_v2))
+            # try BIP 112 with seq=9 txs
+            success_txs.extend(all_rlt_txs(bip112txs_vary_nSequence_9_v2))
+            success_txs.extend(all_rlt_txs(bip112txs_vary_OP_CSV_9_v2))
+            self.send_blocks([self.create_test_block(success_txs)])
+            self.nodes[0].invalidateblock(self.nodes[0].getbestblockhash())
 
         # 1 more version 4 block to get us to height 432 so the fork should now be active for the next block
-        assert not softfork_active(self.nodes[0], 'csv')
+        assert softfork_active(self.nodes[0], 'csv')  # CSV is buried at height 0 on WojakCoin regtest
         test_blocks = self.generate_blocks(1)
         self.send_blocks(test_blocks)
         assert softfork_active(self.nodes[0], 'csv')
