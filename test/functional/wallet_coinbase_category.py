@@ -40,20 +40,19 @@ class CoinbaseCategoryTest(BitcoinTestFramework):
         # Coinbase transaction is immature after 1 confirmation
         self.assert_category("immature", address, txid, 0)
 
-        # Mine another 99 blocks on top
-        self.nodes[0].generate(99)
-        # Coinbase transaction is still immature after 100 confirmations
-        self.assert_category("immature", address, txid, 99)
+        # WojakCoin COINBASE_MATURITY is 20: still immature after 20 confirmations, mature after 21
+        self.nodes[0].generate(19)
+        self.assert_category("immature", address, txid, 19)
 
         # Mine one more block
         self.nodes[0].generate(1)
         # Coinbase transaction is now matured, so category is "generate"
-        self.assert_category("generate", address, txid, 100)
+        self.assert_category("generate", address, txid, 20)
 
         # Orphan block that paid to address
         self.nodes[0].invalidateblock(hash)
         # Coinbase transaction is now orphaned
-        self.assert_category("orphan", address, txid, 100)
+        self.assert_category("orphan", address, txid, 20)
 
 if __name__ == '__main__':
     CoinbaseCategoryTest().main()
