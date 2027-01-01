@@ -30,8 +30,13 @@ class MempoolCoinbaseTest(BitcoinTestFramework):
         # Start with a 200 block chain
         assert_equal(self.nodes[0].getblockcount(), 200)
 
-        # Mine four blocks. After this, nodes[0] blocks
-        # 101, 102, and 103 are spend-able.
+        # WojakCoin has COINBASE_MATURITY=20 (and 45 WJK miner coinbase at height >= 150).
+        # Mine 4 blocks to node0 (heights 201..204), 16 blocks to node1 (tip 220, still immature),
+        # then 4 blocks (new_blocks, tip 224) so heights 201..204 are just spendable and
+        # invalidating new_blocks[0] makes them immature again.
+        self.nodes[0].generate(4)
+        self.sync_all()
+        self.nodes[1].generate(16)
         new_blocks = self.nodes[1].generate(4)
         self.sync_all()
 
@@ -44,11 +49,11 @@ class MempoolCoinbaseTest(BitcoinTestFramework):
         # 3. Indirect (coinbase and child both in chain) : spend_103 and spend_103_1
         # Use invalidatblock to make all of the above coinbase spends invalid (immature coinbase),
         # and make sure the mempool code behaves correctly.
-        b = [self.nodes[0].getblockhash(n) for n in range(101, 105)]
+        b = [self.nodes[0].getblockhash(n) for n in range(201, 205)]
         coinbase_txids = [self.nodes[0].getblock(h)['tx'][0] for h in b]
-        spend_101_raw = create_raw_transaction(self.nodes[0], coinbase_txids[1], node1_address, amount=49.99)
-        spend_102_raw = create_raw_transaction(self.nodes[0], coinbase_txids[2], node0_address, amount=49.99)
-        spend_103_raw = create_raw_transaction(self.nodes[0], coinbase_txids[3], node0_address, amount=49.99)
+        spend_101_raw = create_raw_transaction(self.nodes[0], coinbase_txids[1], node1_address, amount=44.99)
+        spend_102_raw = create_raw_transaction(self.nodes[0], coinbase_txids[2], node0_address, amount=44.99)
+        spend_103_raw = create_raw_transaction(self.nodes[0], coinbase_txids[3], node0_address, amount=44.99)
 
         # Create a transaction which is time-locked to two blocks in the future
         timelock_tx = self.nodes[0].createrawtransaction(
@@ -56,7 +61,7 @@ class MempoolCoinbaseTest(BitcoinTestFramework):
                 "txid": coinbase_txids[0],
                 "vout": 0,
             }],
-            outputs={node0_address: 49.99},
+            outputs={node0_address: 44.99},
             locktime=self.nodes[0].getblockcount() + 2,
         )
         timelock_tx = self.nodes[0].signrawtransactionwithwallet(timelock_tx)["hex"]
@@ -71,8 +76,8 @@ class MempoolCoinbaseTest(BitcoinTestFramework):
         assert_raises_rpc_error(-26, 'non-final', self.nodes[0].sendrawtransaction, timelock_tx)
 
         # Create 102_1 and 103_1:
-        spend_102_1_raw = create_raw_transaction(self.nodes[0], spend_102_id, node1_address, amount=49.98)
-        spend_103_1_raw = create_raw_transaction(self.nodes[0], spend_103_id, node1_address, amount=49.98)
+        spend_102_1_raw = create_raw_transaction(self.nodes[0], spend_102_id, node1_address, amount=44.98)
+        spend_103_1_raw = create_raw_transaction(self.nodes[0], spend_103_id, node1_address, amount=44.98)
 
         # Broadcast and mine 103_1:
         spend_103_1_id = self.nodes[0].sendrawtransaction(spend_103_1_raw)
