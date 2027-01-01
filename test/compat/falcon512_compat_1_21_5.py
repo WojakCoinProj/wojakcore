@@ -23,8 +23,10 @@ Covers:
        dumpwallet (BDB) / listdescriptors true (SQLite), stop cleanly.
      - Re-open on 1.21.5.0 (downgrade):
        * BDB: loads cleanly without corruption; ECDSA funds remain spendable on 1.21.5.0.
-       * SQLite: 1.21.5.0 gracefully refuses unknown falcon512() descriptor without corrupting DB;
-         re-opening on PR build confirms intact balance and zero DB corruption.
+       * SQLite: 1.21.5.0 refuses to load a wallet containing the unknown falcon512() descriptor
+         (loadwallet fails with an error; the node stays up). This is the expected downgrade
+         behavior. The wallet files must be byte-for-byte unchanged by the refused load, and
+         re-opening on the PR build must show the same transactions and balances.
 """
 import json
 import os
@@ -120,6 +122,26 @@ def wait_sync(nodes, height=None, timeout=20):
             return heights[0], tips[0]
         time.sleep(0.2)
     raise RuntimeError(f"Nodes failed to sync: heights={[n.rpc('getblockcount') for n in nodes]}")
+
+
+def wallet_file_hashes(datadir):
+    """sha256 of every file in the wallets directory (node must be stopped)."""
+    import hashlib
+    root = os.path.join(datadir, "regtest", "wallets")
+    out = {}
+    for dirpath, _, files in os.walk(root):
+        for f in sorted(files):
+            p = os.path.join(dirpath, f)
+            with open(p, "rb") as fh:
+                out[os.path.relpath(p, root)] = hashlib.sha256(fh.read()).hexdigest()
+    return out
+
+
+def wallet_snapshot(node, wname):
+    """Transactions (txid, category, amount, confirmations) and balances of a wallet."""
+    txs = sorted((t["txid"], t["category"], str(t["amount"]), t["confirmations"])
+                 for t in node.rpc("listtransactions", "*", 100000, 0, "true", wallet=wname))
+    return {"balances": node.rpc("getbalances", wallet=wname), "txs": txs}
 
 
 def test_mixed_version_part_a(base_dir):
@@ -275,13 +297,18 @@ def test_wallet_compat(base_dir, label, is_descriptors, port_base):
             else:
                 descs = n_new.rpc("listdescriptors", "true", wallet=wname)
                 assert any("falcon512(" in d["desc"] for d in descs["descriptors"])
-            bals_after_pr[wname] = n_new.rpc("getbalance", wallet=wname)
+        # Snapshot after ALL mining is done: mining for the second wallet adds blocks that can
+        # mature earlier coinbases of the first wallet, so a per-wallet snapshot taken inside the
+        # loop would not match the balance seen on a later reopen.
+        for wname in (w_plain, w_enc):
+            bals_after_pr[wname] = wallet_snapshot(n_new, wname)
         print(f"[PASS] PR build upgraded, spent Falcon-512, and backed up {w_plain} & {w_enc}")
     finally:
         hung, _ = n_new.stop()
         assert not hung
 
     # 3. Downgrade to 1.21.5.0
+    wallet_hashes_before = wallet_file_hashes(datadir) if is_descriptors else None
     n_down = Node(f"down_{label}", OLD_BIN, OLD_CLI, datadir, port_base, port_base + 10)
     n_down.start()
     try:
@@ -306,12 +333,28 @@ def test_wallet_compat(base_dir, label, is_descriptors, port_base):
             else:
                 try:
                     n_down.rpc("loadwallet", wname)
-                    raise AssertionError("Expected 1.21.5.0 to reject unknown falcon512() descriptor")
+                    raise AssertionError("Expected 1.21.5.0 to refuse unknown falcon512() descriptor")
                 except RuntimeError as e:
-                    print(f"[PASS] 1.21.5.0 gracefully rejected SQLite {wname} with unknown falcon512() descriptor: {str(e).splitlines()[-1]}")
+                    msg = str(e)
+                    assert "error" in msg.lower(), f"loadwallet failed without an RPC error: {msg}"
+                # The refusal must be clean: the old node keeps running and serving RPC.
+                assert n_down.proc.poll() is None, "1.21.5.0 exited while refusing the SQLite descriptor wallet"
+                assert wname not in n_down.rpc("listwallets"), f"{wname} loaded on 1.21.5.0 despite unknown descriptor"
+                n_down.rpc("getblockchaininfo")
+                log = open(os.path.join(datadir, "regtest", "debug.log"), errors="replace").read()
+                assert "falcon512(" in log and "not a valid descriptor function" in log, \
+                    "1.21.5.0 debug.log does not record the unknown falcon512() descriptor"
+                print(f"[PASS] 1.21.5.0 refused SQLite {wname} (unknown falcon512() descriptor) and stayed up: "
+                      f"{msg.strip().splitlines()[-1]}")
     finally:
         hung, _ = n_down.stop()
         assert not hung
+
+    if is_descriptors:
+        wallet_hashes_after = wallet_file_hashes(datadir)
+        assert wallet_hashes_after == wallet_hashes_before, \
+            f"SQLite wallet files changed during refused 1.21.5.0 load: {wallet_hashes_before} -> {wallet_hashes_after}"
+        print("[PASS] SQLite wallet files unchanged (sha256) after 1.21.5.0 refused to load them")
 
     # For SQLite, re-open on PR build to verify zero DB corruption after downgrade attempt
     if is_descriptors:
@@ -321,9 +364,11 @@ def test_wallet_compat(base_dir, label, is_descriptors, port_base):
         try:
             for wname in (w_plain, w_enc):
                 n_reopen.rpc("loadwallet", wname)
-                bal = n_reopen.rpc("getbalance", wallet=wname)
-                assert bal == bals_after_pr[wname], f"Balance mismatch after reopen: {bal} != {bals_after_pr[wname]}"
-            print(f"[PASS] PR build reopened SQLite {w_plain} & {w_enc} with intact balances (zero corruption)")
+                snap = wallet_snapshot(n_reopen, wname)
+                assert snap == bals_after_pr[wname], f"Wallet state mismatch after reopen: {snap} != {bals_after_pr[wname]}"
+                descs = n_reopen.rpc("listdescriptors", wallet=wname)
+                assert any("falcon512(" in d["desc"] for d in descs["descriptors"]), "Falcon-512 descriptors missing after reopen"
+            print(f"[PASS] PR build reopened SQLite {w_plain} & {w_enc} with identical transactions, balances, and Falcon-512 descriptors")
         finally:
             hung, _ = n_reopen.stop()
             assert not hung
