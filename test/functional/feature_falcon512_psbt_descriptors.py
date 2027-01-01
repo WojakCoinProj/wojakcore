@@ -84,9 +84,9 @@ class Falcon512PsbtDescriptorsTest(BitcoinTestFramework):
         self.num_nodes = 3
         self.setup_clean_chain = True
         self.extra_args = [
-            ["-conf=bitcoin.conf", "-txindex=1"],
-            ["-conf=bitcoin.conf", "-txindex=1"],
-            ["-conf=bitcoin.conf", "-txindex=1"],
+            ["-txindex=1"],
+            ["-txindex=1"],
+            ["-txindex=1"],
         ]
 
     def skip_test_if_missing_module(self):

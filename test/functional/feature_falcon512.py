@@ -21,9 +21,9 @@ class Falcon512Test(BitcoinTestFramework):
         self.num_nodes = 3
         self.setup_clean_chain = True
         self.extra_args = [
-            ["-conf=bitcoin.conf"],
-            ["-conf=bitcoin.conf", "-segwitheight=120", "-falcon512height=120"],
-            ["-conf=bitcoin.conf", "-segwitheight=120", "-falcon512height=120"],
+            [],
+            ["-segwitheight=120", "-falcon512height=120"],
+            ["-segwitheight=120", "-falcon512height=120"],
         ]
 
     def setup_network(self):
@@ -125,7 +125,7 @@ class Falcon512Test(BitcoinTestFramework):
         assert_equal(node.gettransaction(spend_txid)["confirmations"], 1)
 
         self.log.info("Restart node and verify wallet persistence of Falcon-512 keys")
-        self.restart_node(0, extra_args=["-conf=bitcoin.conf"])
+        self.restart_node(0, extra_args=[])
         info2 = node.getaddressinfo(addr2)
         assert_equal(info2["ismine"], True)
         assert_equal(info2["solvable"], True)
@@ -203,7 +203,7 @@ class Falcon512Test(BitcoinTestFramework):
         assert_raises_rpc_error(-13, "Please enter the wallet passphrase", node.signrawtransactionwithwallet, raw3)
 
         # Restart node with encrypted wallet, unlock, and spend both encrypted Falcon-512 UTXOs
-        self.restart_node(0, extra_args=["-conf=bitcoin.conf"])
+        self.restart_node(0, extra_args=[])
         info3 = node.getaddressinfo(addr3)
         assert_equal(info3["ismine"], True)
         assert_equal(info3["solvable"], True)
