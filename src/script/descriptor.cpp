@@ -730,43 +730,112 @@ public:
  * Supports:
  * - Static 897-byte hex public key (watch-only)
  * - Static 1281-byte hex secret key (derives pubkey + registers CFalconKey)
- * - BIP32 key expression (xprv/xpub with derivation path, deterministically deriving Falcon-512 keys from child private key)
+ * - Quantum-safe v2 deterministic HD expression: all-hardened BIP32 path
+ *   (e.g. xprv/512'/0'/0'/0'/*') deriving each Falcon-512 key via
+ *   HMAC-SHA512("WojakCoin/Falcon512KeyGen/v2", ser32_be(i) || privkey_node || chaincode_node)[0..48].
+ *   Public ToString() NEVER exposes an ECDSA xpub/tpub or 33-byte ECDSA pubkey.
  */
 class Falcon512Descriptor final : public Descriptor
 {
     CFalconPubKey m_static_pubkey;
-    std::unique_ptr<PubkeyProvider> m_bip32_provider;
+    bool m_is_hd{false};
+    CExtPubKey m_root_extkey;
+    KeyPath m_path;
+    bool m_is_range{false};
+
+    bool GetRootExtKey(const SigningProvider& arg, CExtKey& ret) const
+    {
+        CKey key;
+        if (!arg.GetKey(m_root_extkey.pubkey.GetID(), key)) return false;
+        ret.nDepth = m_root_extkey.nDepth;
+        std::copy(m_root_extkey.vchFingerprint, m_root_extkey.vchFingerprint + sizeof(ret.vchFingerprint), ret.vchFingerprint);
+        ret.nChild = m_root_extkey.nChild;
+        ret.chaincode = m_root_extkey.chaincode;
+        ret.key = key;
+        return true;
+    }
 
     bool DeriveFalconKey(int pos, const SigningProvider& arg, CFalconKey& out_key) const
     {
-        if (!m_bip32_provider) return false;
-        CKey child_key;
-        if (!m_bip32_provider->GetPrivKey(pos, arg, child_key)) return false;
-        return out_key.DeriveFromSeed32(Span<const unsigned char>(child_key.begin(), child_key.size()));
+        if (!m_is_hd || pos < 0) return false;
+        CExtKey xprv;
+        if (!GetRootExtKey(arg, xprv)) return false;
+        for (uint32_t entry : m_path) {
+            if ((entry & 0x80000000UL) == 0) {
+                memory_cleanse(xprv.chaincode.begin(), xprv.chaincode.size());
+                return false;
+            }
+            if (!xprv.Derive(xprv, entry)) {
+                memory_cleanse(xprv.chaincode.begin(), xprv.chaincode.size());
+                return false;
+            }
+        }
+        const uint32_t idx = m_is_range ? static_cast<uint32_t>(pos) : 0U;
+        const bool ok = out_key.DeriveFromExtendedKeyV2(
+            Span<const unsigned char>(xprv.key.begin(), xprv.key.size()),
+            Span<const unsigned char>(xprv.chaincode.begin(), xprv.chaincode.size()),
+            idx);
+        memory_cleanse(xprv.chaincode.begin(), xprv.chaincode.size());
+        return ok;
+    }
+
+    std::string ComputeOpaqueIdHex() const
+    {
+        static constexpr char TAG[] = "WojakCoin/Falcon512DescID";
+        CSHA256 hasher;
+        hasher.Write(reinterpret_cast<const unsigned char*>(TAG), sizeof(TAG) - 1);
+        hasher.Write(m_root_extkey.pubkey.data(), m_root_extkey.pubkey.size());
+        hasher.Write(m_root_extkey.chaincode.begin(), m_root_extkey.chaincode.size());
+        unsigned char digest[CSHA256::OUTPUT_SIZE];
+        hasher.Finalize(digest);
+        return HexStr(Span<const unsigned char>(digest, 8));
+    }
+
+    std::string FormatPathSuffix() const
+    {
+        std::string ret = FormatHDKeypath(m_path);
+        if (m_is_range) ret += "/*'";
+        return ret;
     }
 
 public:
     explicit Falcon512Descriptor(const CFalconPubKey& pubkey) : m_static_pubkey(pubkey) {}
-    explicit Falcon512Descriptor(std::unique_ptr<PubkeyProvider> provider) : m_bip32_provider(std::move(provider)) {}
+    Falcon512Descriptor(const CExtPubKey& root_extkey, KeyPath path, bool is_range)
+        : m_is_hd(true), m_root_extkey(root_extkey), m_path(std::move(path)), m_is_range(is_range) {}
 
-    bool IsRange() const override { return m_bip32_provider ? m_bip32_provider->IsRange() : false; }
+    bool IsRange() const override { return m_is_hd ? m_is_range : false; }
     bool IsSolvable() const override { return true; }
     bool IsSingleType() const override { return true; }
     Optional<OutputType> GetOutputType() const override { return OutputType::FALCON512; }
 
     std::string ToString() const override
     {
-        std::string inner = m_bip32_provider ? m_bip32_provider->ToString() : HexStr(m_static_pubkey);
-        std::string ret = "falcon512(" + inner + ")";
+        if (m_is_hd) {
+            // Quantum-safe public representation: opaque hash ID + hardened path, NO xpub/tpub and NO ECDSA pubkey.
+            std::string ret = "falcon512(id:" + ComputeOpaqueIdHex() + FormatPathSuffix() + ")";
+            return ret + "#" + DescriptorChecksum(ret);
+        }
+        std::string ret = "falcon512(" + HexStr(m_static_pubkey) + ")";
         return ret + "#" + DescriptorChecksum(ret);
+    }
+
+    std::string ToInternalString() const override
+    {
+        if (m_is_hd) {
+            // Local wallet DB serialization only (never exported over public RPCs).
+            std::string ret = "falcon512(" + EncodeExtPubKey(m_root_extkey) + FormatPathSuffix() + ")";
+            return ret + "#" + DescriptorChecksum(ret);
+        }
+        return ToString();
     }
 
     bool ToPrivateString(const SigningProvider& arg, std::string& out) const override
     {
-        if (m_bip32_provider) {
-            std::string inner;
-            if (!m_bip32_provider->ToPrivateString(arg, inner)) return false;
-            std::string ret = "falcon512(" + inner + ")";
+        if (m_is_hd) {
+            CExtKey xprv;
+            if (!GetRootExtKey(arg, xprv)) return false;
+            std::string ret = "falcon512(" + EncodeExtKey(xprv) + FormatPathSuffix() + ")";
+            memory_cleanse(xprv.chaincode.begin(), xprv.chaincode.size());
             out = ret + "#" + DescriptorChecksum(ret);
             return true;
         }
@@ -780,7 +849,7 @@ public:
     bool Expand(int pos, const SigningProvider& provider, std::vector<CScript>& output_scripts, FlatSigningProvider& out, DescriptorCache* write_cache = nullptr) const override
     {
         CFalconPubKey pubkey;
-        if (m_bip32_provider) {
+        if (m_is_hd) {
             CFalconKey fkey;
             if (!DeriveFalconKey(pos, provider, fkey)) return false;
             pubkey = fkey.GetPubKey();
@@ -801,7 +870,7 @@ public:
     bool ExpandFromCache(int pos, const DescriptorCache& read_cache, std::vector<CScript>& output_scripts, FlatSigningProvider& out) const override
     {
         CFalconPubKey pubkey;
-        if (m_bip32_provider) {
+        if (m_is_hd) {
             if (!read_cache.GetCachedDerivedFalconPubKey(0, pos, pubkey)) return false;
             if (!pubkey.IsValid()) return false;
         } else {
@@ -816,7 +885,7 @@ public:
 
     void ExpandPrivate(int pos, const SigningProvider& provider, FlatSigningProvider& out) const override
     {
-        if (m_bip32_provider) {
+        if (m_is_hd) {
             CFalconKey fkey;
             if (DeriveFalconKey(pos, provider, fkey)) {
                 CFalconPubKey pubkey = fkey.GetPubKey();
@@ -1235,9 +1304,48 @@ std::unique_ptr<Descriptor> Parse(const std::string& descriptor, FlatSigningProv
                 return MakeUnique<Falcon512Descriptor>(pk);
             }
         }
-        auto provider = ParsePubkey(0, expr, false, out, error);
-        if (!provider) return nullptr;
-        return MakeUnique<Falcon512Descriptor>(std::move(provider));
+        auto split = spanparsing::Split(expr, '/');
+        if (split.empty() || split[0].empty()) {
+            error = "Empty falcon512() key expression";
+            return nullptr;
+        }
+        std::string key_str(split[0].begin(), split[0].end());
+        CExtPubKey root_extkey;
+        CExtKey extkey = DecodeExtKey(key_str);
+        if (extkey.key.IsValid()) {
+            root_extkey = extkey.Neuter();
+            out.keys.emplace(root_extkey.pubkey.GetID(), extkey.key);
+            memory_cleanse(extkey.chaincode.begin(), extkey.chaincode.size());
+        } else {
+            root_extkey = DecodeExtPubKey(key_str);
+            if (!root_extkey.pubkey.IsValid()) {
+                error = "Invalid falcon512() key expression (expected 897B pubkey, 1281B secret key, or BIP32 extended key)";
+                return nullptr;
+            }
+        }
+        bool is_range = false;
+        if (split.size() > 1) {
+            const auto& last = split.back();
+            std::string last_str(last.begin(), last.end());
+            if (last_str == "*'" || last_str == "*h") {
+                is_range = true;
+                split.pop_back();
+            } else if (last_str == "*") {
+                error = "Falcon-512 descriptor wildcard must be hardened (*')";
+                return nullptr;
+            }
+        }
+        KeyPath path;
+        if (!ParseKeyPath(split, path, error)) {
+            return nullptr;
+        }
+        for (uint32_t entry : path) {
+            if ((entry & 0x80000000UL) == 0) {
+                error = "Falcon-512 BIP32 derivation path must be all-hardened";
+                return nullptr;
+            }
+        }
+        return MakeUnique<Falcon512Descriptor>(root_extkey, std::move(path), is_range);
     }
     auto ret = ParseScript(0, sp, ParseScriptContext::TOP, out, error);
     if (sp.size() == 0 && ret) return std::unique_ptr<Descriptor>(std::move(ret));

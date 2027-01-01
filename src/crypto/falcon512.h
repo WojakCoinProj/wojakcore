@@ -166,8 +166,11 @@ public:
     bool MakeNewKey();
     /** Deterministically generate a Falcon-512 keypair from a 48-byte seed via SHAKE256. */
     bool MakeDeterministicKey(Span<const unsigned char> seed48);
-    /** Deterministically derive a Falcon-512 keypair from a 32-byte BIP32 child key via HMAC-SHA512("WojakCoin/Falcon512KeyGen", key32). */
-    bool DeriveFromSeed32(Span<const unsigned char> key32);
+    /** Deterministically derive a Falcon-512 keypair (v2, quantum-safe):
+     *  seed48 = HMAC-SHA512("WojakCoin/Falcon512KeyGen/v2", ser32_be(index) || privkey32 || chaincode32)[0..48]
+     *  where (privkey32, chaincode32) come from an all-hardened BIP32 node and index is not derived via non-hardened BIP32.
+     */
+    bool DeriveFromExtendedKeyV2(Span<const unsigned char> privkey32, Span<const unsigned char> chaincode32, uint32_t index);
 
     /** Load and validate a 1281-byte encoded Falcon-512 private key. */
     bool Set(Span<const unsigned char> data);

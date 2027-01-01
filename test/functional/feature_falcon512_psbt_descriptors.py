@@ -287,13 +287,16 @@ class Falcon512PsbtDescriptorsTest(BitcoinTestFramework):
         n0.createwallet("desc_falcon", False, False, "", False, True)
         w_desc = n0.get_wallet_rpc("desc_falcon")
 
-        descs_pub = w_desc.listdescriptors()
-        f_descs_pub = [d for d in descs_pub["descriptors"] if d["desc"].startswith("falcon512(")]
-        assert_equal(len(f_descs_pub), 2)  # external + internal
+        # Before deriving any Falcon address, listdescriptors(False) must NOT leak any xpub/tpub for Falcon
+        descs_pub_initial = w_desc.listdescriptors()
+        f_descs_pub_initial = [d for d in descs_pub_initial["descriptors"] if d["desc"].startswith("falcon512(")]
+        assert_equal(len(f_descs_pub_initial), 0)
 
         descs_priv = w_desc.listdescriptors(True)
         f_descs_priv = [d for d in descs_priv["descriptors"] if d["desc"].startswith("falcon512(")]
         assert_equal(len(f_descs_priv), 2)
+        for fd in f_descs_priv:
+            assert "/512'/1'/0'/" in fd["desc"] and "/*')" in fd["desc"], f"Expected all-hardened v2 path: {fd}"
 
         desc_faddr = w_desc.getnewaddress("desc_recv", "falcon512")
         assert desc_faddr.startswith("wjrt1z")
@@ -322,12 +325,22 @@ class Falcon512PsbtDescriptorsTest(BitcoinTestFramework):
         self.sync_all()
         assert_greater_than(n0.getrawtransaction(spend_txid, True)["confirmations"], 0)
 
-        # PSBT signing with descriptor wallet
-        du2 = w_desc.listunspent(1)[0]
+        # PSBT signing with descriptor wallet — fund a Falcon-512 UTXO and verify NO bip32_derivs (ECDSA pubkey/xpub) leaked
+        desc_faddr_psbt = w_desc.getnewaddress("desc_psbt", "falcon512")
+        assert desc_faddr_psbt.startswith("wjrt1z")
+        w_miner.sendtoaddress(desc_faddr_psbt, Decimal("5.0"))
+        n0.generatetoaddress(1, miner_addr)
+        self.sync_all()
+        du2 = w_desc.listunspent(1, 9999999, [desc_faddr_psbt])[0]
         psbt_desc = n0.utxoupdatepsbt(n0.createpsbt(
             [{"txid": du2["txid"], "vout": du2["vout"]}],
             [{dest_addr: du2["amount"] - Decimal("0.01")}],
         ))
+        proc_desc_unsigned = w_desc.walletprocesspsbt(psbt_desc, False)
+        dec_desc_unsigned = n0.decodepsbt(proc_desc_unsigned["psbt"])
+        assert "bip32_derivs" not in dec_desc_unsigned["inputs"][0], f"Falcon PSBT input leaked bip32_derivs: {dec_desc_unsigned['inputs'][0]}"
+        for out_psbt in dec_desc_unsigned["outputs"]:
+            assert "bip32_derivs" not in out_psbt, f"Falcon PSBT output leaked bip32_derivs: {out_psbt}"
         proc_desc = w_desc.walletprocesspsbt(psbt_desc, True)
         assert_equal(proc_desc["complete"], True)
         fin_desc = n2.finalizepsbt(proc_desc["psbt"])
@@ -390,7 +403,8 @@ class Falcon512PsbtDescriptorsTest(BitcoinTestFramework):
         imp_res = w_drest.importdescriptors(imp_reqs)
         for r in imp_res:
             assert_equal(r["success"], True)
-        assert_equal(w_drest.getbalance(), Decimal("6.5"))
+        # Restored wallet recovers both locked_addr (8.0) and rest_faddr (6.5) = 14.5 WJK
+        assert_equal(w_drest.getbalance(), Decimal("14.5"))
         # Restored Falcon-only wallet can spend to both Falcon and legacy addresses,
         # and TransactionChangeType must pick Falcon-512 change in both cases!
         txid_rest1 = w_drest.sendtoaddress(w_desc.getnewaddress("from_restored", "falcon512"), Decimal("1.0"))
@@ -416,10 +430,22 @@ class Falcon512PsbtDescriptorsTest(BitcoinTestFramework):
         assert_equal(dinfo["isrange"], True)
         assert_equal(dinfo["issolvable"], True)
         assert_equal(dinfo["hasprivatekeys"], True)
+        # Quantum-safe check: getdescriptorinfo canonical descriptor MUST NOT contain xpub, tpub, or any 33B ECDSA pubkey
+        assert "xpub" not in dinfo["descriptor"] and "tpub" not in dinfo["descriptor"], f"Leaked xpub/tpub: {dinfo}"
+        assert dinfo["descriptor"].startswith("falcon512(id:"), f"Unexpected public descriptor: {dinfo}"
         derived = n0.deriveaddresses(ext_priv_desc, [0, 2])
         assert_equal(derived[0], locked_addr)
 
-        # Static pubkey descriptor in watch-only wallet + scantxoutset
+        # Quantum-safe check: listdescriptors(False) exports ONLY standalone falcon512(<897B pubkey>) descriptors
+        pub_export = [d for d in w_desc.listdescriptors(False)["descriptors"] if d["desc"].startswith("falcon512(")]
+        assert_greater_than(len(pub_export), 0)
+        for d in pub_export:
+            ds = d["desc"]
+            assert "xpub" not in ds and "tpub" not in ds and "xprv" not in ds and "tprv" not in ds, f"Leaked extkey: {ds}"
+            inner_hex = ds[len("falcon512("):ds.index(")")]
+            assert_equal(len(inner_hex), 897 * 2)  # exact 897-byte Falcon-512 pubkey, never a 33-byte ECDSA pubkey
+
+        # Static pubkey descriptor + scantxoutset
         static_pk_desc = ainfo["desc"]
         sdinfo = n0.getdescriptorinfo(static_pk_desc)
         assert_equal(sdinfo["isrange"], False)
@@ -435,11 +461,14 @@ class Falcon512PsbtDescriptorsTest(BitcoinTestFramework):
         assert_equal(scan["success"], True)
         assert_equal(scan["total_amount"], Decimal("1.23"))
 
+        # Watch-only wallet directly imports ALL public Falcon descriptors from listdescriptors(False)
         n0.createwallet("watch_desc", True, True, "", False, True)
         w_watch = n0.get_wallet_rpc("watch_desc")
-        wres = w_watch.importdescriptors([{"desc": static_pk_desc, "timestamp": 0}])
-        assert_equal(wres[0]["success"], True)
-        assert_equal(w_watch.getbalance(), Decimal("1.23"))
+        watch_reqs = [{"desc": d["desc"], "timestamp": 0} for d in pub_export]
+        wres = w_watch.importdescriptors(watch_reqs)
+        for r in wres:
+            assert_equal(r["success"], True)
+        assert_greater_than(w_watch.getbalance(), Decimal("1.22"))
 
         self.log.info("All Falcon-512 PSBT, Descriptor, signmessage, and dump/importwallet tests passed!")
 

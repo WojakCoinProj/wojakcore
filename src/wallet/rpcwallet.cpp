@@ -4630,6 +4630,26 @@ static RPCHelpMan listdescriptors()
     for (ScriptPubKeyMan* spk_man : pwallet->GetAllScriptPubKeyMans()) {
         const auto* desc_man = dynamic_cast<const DescriptorScriptPubKeyMan*>(spk_man);
         if (!desc_man) continue;
+        const WalletDescriptor w_desc = desc_man->GetWalletDescriptor();
+        if (!priv && w_desc.descriptor &&
+            w_desc.descriptor->GetOutputType() == OutputType::FALCON512 &&
+            w_desc.descriptor->IsRange()) {
+            // Quantum-safe public export: never expose an ECDSA xpub/tpub for Falcon-512 descriptors.
+            // Export each already-derived address as a standalone watch-only falcon512(<897B pubkey>) descriptor.
+            for (int32_t idx = w_desc.range_start; idx < w_desc.next_index; ++idx) {
+                CFalconPubKey fpk;
+                if (!w_desc.cache.GetCachedDerivedFalconPubKey(0, static_cast<uint32_t>(idx), fpk) || !fpk.IsValid()) {
+                    continue;
+                }
+                std::string raw = "falcon512(" + HexStr(fpk) + ")";
+                UniValue spk(UniValue::VOBJ);
+                spk.pushKV("desc", raw + "#" + GetDescriptorChecksum(raw));
+                spk.pushKV("timestamp", w_desc.creation_time);
+                spk.pushKV("active", false);
+                descriptors.push_back(spk);
+            }
+            continue;
+        }
         std::string desc_str;
         if (!desc_man->GetDescriptorString(desc_str, priv)) {
             if (priv) {
@@ -4637,7 +4657,6 @@ static RPCHelpMan listdescriptors()
             }
             continue;
         }
-        const WalletDescriptor w_desc = desc_man->GetWalletDescriptor();
         UniValue spk(UniValue::VOBJ);
         spk.pushKV("desc", desc_str);
         spk.pushKV("timestamp", w_desc.creation_time);

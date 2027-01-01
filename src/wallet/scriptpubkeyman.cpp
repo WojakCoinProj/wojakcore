@@ -2177,6 +2177,11 @@ bool DescriptorScriptPubKeyMan::SetupDescriptorGeneration(const CExtKey& master_
     }
 
     std::string internal_path = m_internal ? "/1" : "/0";
+    if (addr_type == OutputType::FALCON512) {
+        // Quantum-safe v2: all-hardened path (m/512'/coin'/0'/{0,1}'/*') with no non-hardened ECDSA derivation
+        internal_path += "'";
+        desc_suffix = "/*')";
+    }
     std::string desc_str = desc_prefix + "/0'" + internal_path + desc_suffix;
 
     // Make the descriptor
@@ -2548,7 +2553,7 @@ bool DescriptorScriptPubKeyMan::AddDescriptorFalconKeyWithDB(WalletBatch& batch,
 bool DescriptorScriptPubKeyMan::HasWalletDescriptor(const WalletDescriptor& desc) const
 {
     LOCK(cs_desc_man);
-    return m_wallet_descriptor.descriptor != nullptr && desc.descriptor != nullptr && m_wallet_descriptor.descriptor->ToString() == desc.descriptor->ToString();
+    return m_wallet_descriptor.descriptor != nullptr && desc.descriptor != nullptr && m_wallet_descriptor.descriptor->ToInternalString() == desc.descriptor->ToInternalString();
 }
 
 void DescriptorScriptPubKeyMan::WriteDescriptor()

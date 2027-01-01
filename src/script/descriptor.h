@@ -96,6 +96,9 @@ struct Descriptor {
     /** Convert the descriptor back to a string, undoing parsing. */
     virtual std::string ToString() const = 0;
 
+    /** Internal serialization form for local wallet database storage (never exported over public RPCs). */
+    virtual std::string ToInternalString() const { return ToString(); }
+
     /** Whether this descriptor will return one scriptPubKey or multiple (aka is or is not combo) */
     virtual bool IsSingleType() const = 0;
 

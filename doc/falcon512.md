@@ -114,9 +114,18 @@ SQLite descriptor wallets (`createwallet ... descriptors=true`) natively support
 - **Descriptor forms:**
   - Static watch-only public key: `falcon512(<897-byte hex pubkey>)`
   - Static secret key: `falcon512(<1281-byte hex secret key>)`
-  - Ranged deterministic BIP32 descriptor: `falcon512(<xprv|xpub>/512'/0'/0'/0/*)` (mainnet external), `.../1/*` (change), and `512'/1'/0'/...` on testnet/regtest.
-- **Deterministic keygen:** For each derived 32-byte BIP32 child private key `k`, the wallet computes `HMAC-SHA512("WojakCoin/Falcon512KeyGen", k)`, takes the first **48 bytes** as the seed to SHAKE256, and runs PQClean's deterministic Falcon-512 keygen.
-  - **Security note:** Because the Falcon-512 keypair is derived from the BIP32 child private key, anyone who learns that child ECDSA private key (or the master `xprv`) can derive the corresponding Falcon-512 secret key. Generated descriptor wallets isolate Falcon-512 under its own hardened purpose branch (`m/512'/...`), completely disjoint from ECDSA branches (`m/44'`, `m/49'`, `m/84'`), so no child key is ever shared with ECDSA.
+  - Ranged deterministic private backup descriptor (v2, all-hardened): `falcon512(<xprv>/512'/0'/0'/0'/*')` (mainnet external), `.../1'/*' ` (change), and `512'/1'/0'/...` on testnet/regtest. Non-hardened paths or wildcards (`/*`) are rejected by the parser.
+- **Quantum-safe deterministic keygen (v2):**
+  1. The wallet derives an **all-hardened** BIP32 account/chain node `(privkey_node, chaincode_node)` at `m/512'/coin'/0'/0'` (external) or `m/512'/coin'/0'/1'` (internal). No non-hardened BIP32 child key is ever derived for index `i`.
+  2. For each index `i`, the 48-byte Falcon-512 keygen seed is computed directly from private material:
+     `seed_i = HMAC-SHA512(key="WojakCoin/Falcon512KeyGen/v2", data=ser32_be(i) || privkey_node || chaincode_node)[0..48]`
+     feeding PQClean's deterministic SHAKE256 Falcon-512 keygen.
+- **No ECDSA pubkey / xpub exposure:**
+  - The wallet **never** exports an `xpub`/`tpub` or any 33-byte ECDSA public key for Falcon-512 descriptors.
+  - `listdescriptors false` exports each already-derived Falcon-512 address as a standalone watch-only `falcon512(<897-byte hex pubkey>)#<checksum>` descriptor (directly importable into watch-only wallets).
+  - `getdescriptorinfo` canonicalizes ranged Falcon descriptors as `falcon512(id:<16-hex-sha256-tag>/512'/.../*')#<checksum>` (an opaque SHA-256 commitment, zero ECDSA pubkey material).
+  - `PSBT_IN_BIP32_DERIVATION` and `PSBT_OUT_BIP32_DERIVATION` are never populated for Falcon-512 inputs or outputs.
+  - **Master xpub quantum warning:** Exporting the **master `xpub`** (`m`) exposes the master ECDSA public key. Under a cryptographically relevant quantum adversary (Shor's algorithm), recovering the master ECDSA private key from the master `xpub` would compromise every derived branch in the wallet, including hardened `m/512'/...` Falcon-512 keys. Never export the master `xpub` (`m`) of a wallet that holds post-quantum Falcon-512 funds; export only per-purpose ECDSA account xpubs (e.g. `m/84'/0'/0'`) and standalone `falcon512(<897B pubkey>)` descriptors for watch-only tracking.
 - **Lookahead & locked derivation:** Falcon-512 descriptors cap default keypool lookahead at **50** keys and persist derived public keys in SQLite under `walletdescriptorfalconcache`, allowing locked encrypted descriptor wallets to serve `getnewaddress` and `getrawchangeaddress` without unlocking. Static Falcon secret keys in descriptor wallets are stored under `walletdescriptorfalconkey` (plaintext) or `walletdescriptorfalconckey` (AES-256-CBC encrypted, with plaintext records erased on `encryptwallet`).
 - **RPCs:** `listdescriptors [private]`, `importdescriptors`, `getdescriptorinfo`, `deriveaddresses`, and `scantxoutset` all support `falcon512(...)` descriptors, including watch-only descriptor wallets.
 

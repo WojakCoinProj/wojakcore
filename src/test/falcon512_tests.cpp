@@ -703,24 +703,30 @@ BOOST_AUTO_TEST_CASE(falcon512_mixed_ecdsa_sigops_sigcache_descriptors)
 
 BOOST_AUTO_TEST_CASE(falcon512_deterministic_keygen)
 {
-    std::array<unsigned char, 32> seed1{};
-    std::array<unsigned char, 32> seed2{};
-    seed1.fill(0x42);
-    seed2.fill(0x43);
+    std::array<unsigned char, 32> priv1{}, priv2{}, cc1{}, cc2{};
+    priv1.fill(0x42);
+    priv2.fill(0x43);
+    cc1.fill(0x99);
+    cc2.fill(0x9A);
 
-    CFalconKey k1a, k1b, k2;
-    BOOST_REQUIRE(k1a.DeriveFromSeed32(seed1));
-    BOOST_REQUIRE(k1b.DeriveFromSeed32(seed1));
-    BOOST_REQUIRE(k2.DeriveFromSeed32(seed2));
+    CFalconKey k1a, k1b, k2, k3, k4;
+    BOOST_REQUIRE(k1a.DeriveFromExtendedKeyV2(priv1, cc1, 0));
+    BOOST_REQUIRE(k1b.DeriveFromExtendedKeyV2(priv1, cc1, 0));
+    BOOST_REQUIRE(k2.DeriveFromExtendedKeyV2(priv2, cc1, 0));
+    BOOST_REQUIRE(k3.DeriveFromExtendedKeyV2(priv1, cc2, 0));
+    BOOST_REQUIRE(k4.DeriveFromExtendedKeyV2(priv1, cc1, 1));
 
     BOOST_CHECK(k1a.GetPubKey() == k1b.GetPubKey());
     BOOST_CHECK(std::equal(k1a.begin(), k1a.end(), k1b.begin()));
     BOOST_CHECK(k1a.GetPubKey() != k2.GetPubKey());
+    BOOST_CHECK(k1a.GetPubKey() != k3.GetPubKey());
+    BOOST_CHECK(k1a.GetPubKey() != k4.GetPubKey());
 
-    // Wrong seed lengths rejected
+    // Wrong lengths rejected
     std::array<unsigned char, 16> short_seed{};
     CFalconKey bad;
-    BOOST_CHECK(!bad.DeriveFromSeed32(short_seed));
+    BOOST_CHECK(!bad.DeriveFromExtendedKeyV2(short_seed, cc1, 0));
+    BOOST_CHECK(!bad.DeriveFromExtendedKeyV2(priv1, short_seed, 0));
     BOOST_CHECK(!bad.MakeDeterministicKey(short_seed));
 
     // Deterministic key signs and verifies normally
@@ -887,13 +893,24 @@ BOOST_AUTO_TEST_CASE(falcon512_descriptors)
         BOOST_CHECK(desc->ToString().rfind("falcon512(" + HexStr(fpk) + ")#", 0) == 0);
     }
 
-    // 3. Ranged BIP32 deterministic Falcon-512 descriptor + DescriptorCache round-trip
+    // 3. Ranged quantum-safe v2 all-hardened deterministic Falcon-512 descriptor + DescriptorCache round-trip
     {
-        CKey seed_key;
-        seed_key.MakeNewKey(true);
+        // Fixed seed for deterministic vector verification
+        std::array<unsigned char, 32> fixed_seed{};
+        for (size_t i = 0; i < fixed_seed.size(); ++i) fixed_seed[i] = static_cast<unsigned char>(i + 1);
         CExtKey master;
-        master.SetSeed(seed_key.begin(), seed_key.size());
-        std::string raw = "falcon512(" + EncodeExtKey(master) + "/512'/0'/0'/0/*)";
+        master.SetSeed(fixed_seed.data(), fixed_seed.size());
+
+        // Non-hardened paths or non-hardened wildcards MUST be rejected
+        {
+            FlatSigningProvider bad_prov;
+            std::string bad_err;
+            BOOST_CHECK(Parse("falcon512(" + EncodeExtKey(master) + "/512'/0'/0'/0/*)", bad_prov, bad_err, false) == nullptr);
+            BOOST_CHECK(Parse("falcon512(" + EncodeExtKey(master) + "/512'/0'/0'/0'/*)", bad_prov, bad_err, false) == nullptr);
+            BOOST_CHECK(Parse("falcon512(" + EncodeExtKey(master) + "/512'/0'/0'/0/*')", bad_prov, bad_err, false) == nullptr);
+        }
+
+        std::string raw = "falcon512(" + EncodeExtKey(master) + "/512'/0'/0'/0'/*')";
         FlatSigningProvider prov;
         std::string err;
         auto desc = Parse(raw, prov, err, false);
@@ -901,12 +918,27 @@ BOOST_AUTO_TEST_CASE(falcon512_descriptors)
         BOOST_CHECK(desc->IsRange());
         BOOST_CHECK(desc->GetOutputType() == OutputType::FALCON512);
 
+        // Public ToString() MUST NOT contain xpub, tpub, or any 33-byte ECDSA pubkey
+        std::string pub_str = desc->ToString();
+        BOOST_CHECK(pub_str.find("xpub") == std::string::npos);
+        BOOST_CHECK(pub_str.find("tpub") == std::string::npos);
+        BOOST_CHECK(pub_str.find(HexStr(master.Neuter().pubkey)) == std::string::npos);
+        BOOST_CHECK(pub_str.rfind("falcon512(id:", 0) == 0);
+
+        // Private ToPrivateString() preserves xprv backup/restore form
+        std::string priv_str;
+        BOOST_REQUIRE(desc->ToPrivateString(prov, priv_str));
+        BOOST_CHECK(priv_str.rfind("falcon512(" + EncodeExtKey(master) + "/512'/0'/0'/0'/*')#", 0) == 0);
+
         DescriptorCache cache;
         std::vector<CScript> s0, s1, s0_cached;
         FlatSigningProvider out0, out1, out0_cached, out0_priv;
         BOOST_REQUIRE(desc->Expand(0, prov, s0, out0, &cache));
         BOOST_REQUIRE(desc->Expand(1, prov, s1, out1, &cache));
         BOOST_CHECK(s0[0] != s1[0]);
+        // Fixed deterministic v2 test vectors for seed 0x01..0x20 at m/512'/0'/0'/0'/*'
+        BOOST_CHECK_EQUAL(HexStr(s0[0]), "5220b681fae7ea24e4e88bc1a9248117cad3f2d3b00b9e0c3dab032d42bb402926b1");
+        BOOST_CHECK_EQUAL(HexStr(s1[0]), "52209f13461e7e21bf0f92c92a4f117687823011179777dbd3f741dd6709899737b1");
 
         // ExpandFromCache works with empty provider (simulating locked wallet)
         BOOST_REQUIRE(desc->ExpandFromCache(0, cache, s0_cached, out0_cached));

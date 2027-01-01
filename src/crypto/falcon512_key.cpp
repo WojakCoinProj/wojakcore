@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <crypto/falcon512.h>
+#include <crypto/common.h>
 #include <crypto/hmac_sha512.h>
 #include <random.h>
 
@@ -62,15 +63,19 @@ bool CFalconKey::MakeDeterministicKey(Span<const unsigned char> seed48)
     return true;
 }
 
-bool CFalconKey::DeriveFromSeed32(Span<const unsigned char> key32)
+bool CFalconKey::DeriveFromExtendedKeyV2(Span<const unsigned char> privkey32, Span<const unsigned char> chaincode32, uint32_t index)
 {
-    if (key32.size() != 32) {
+    if (privkey32.size() != 32 || chaincode32.size() != 32) {
         return false;
     }
-    static constexpr char DOMAIN_TAG[] = "WojakCoin/Falcon512KeyGen";
+    static constexpr char DOMAIN_TAG[] = "WojakCoin/Falcon512KeyGen/v2";
+    unsigned char ser_index[4];
+    WriteBE32(ser_index, index);
     unsigned char hmac_out[CHMAC_SHA512::OUTPUT_SIZE];
     CHMAC_SHA512(reinterpret_cast<const unsigned char*>(DOMAIN_TAG), sizeof(DOMAIN_TAG) - 1)
-        .Write(key32.data(), key32.size())
+        .Write(ser_index, sizeof(ser_index))
+        .Write(privkey32.data(), privkey32.size())
+        .Write(chaincode32.data(), chaincode32.size())
         .Finalize(hmac_out);
     bool ok = MakeDeterministicKey(Span<const unsigned char>(hmac_out, 48));
     memory_cleanse(hmac_out, sizeof(hmac_out));
