@@ -95,3 +95,13 @@ wojakcoin-cli -regtest sendtoaddress <wjrt1z...> 10.0
 ```
 
 Encrypted wallets (`encryptwallet` / `walletpassphrase`) encrypt and store Falcon-512 secret keys in the wallet database under `falconckey` using AES-256-CBC (`EncryptSecret` / `DecryptSecret`), and plaintext wallets store them under `falconkey`.
+
+### Canonical Signature Encoding
+- Falcon-512 signatures must use the **canonical unpadded compressed encoding** (`header 0x39 || 40-byte nonce || compressed s2` with exact decoded length, no trailing zero padding, and zeroed unused trailing bits). Padded signatures are rejected in consensus to prevent witness (`wtxid`) malleability.
+
+### Wallet Safety & Known Limitations
+- **Pre-activation safety:** When Falcon-512 or SegWit is not yet active on the active chain (including mainnet today), `CWallet::SanitizeOutputType` automatically downgrades `"falcon512"` address/change requests to legacy base58 addresses so wallets cannot accidentally create anyone-can-spend Witness v2 outputs before activation.
+- **Known limitations:**
+  - **PSBT spending:** `walletprocesspsbt` does not yet sign Falcon-512 inputs (returns `complete: false`). Use standard wallet RPCs (`sendtoaddress`, `sendmany`, `signrawtransactionwithwallet`) to spend Falcon-512 UTXOs.
+  - **Descriptor wallets:** Falcon-512 keys are managed by `LegacyScriptPubKeyMan` (`falconkey` / `falconckey` wallet DB records), not BIP32 descriptor wallets.
+  - **Regtest testing:** `-falcon512height=<n>` (regtest-only) overrides `nFalcon512Height` for activation-boundary and reorg testing.

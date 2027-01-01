@@ -145,8 +145,10 @@ bool WalletBatch::WriteFalconKey(const CFalconPubKey& vchPubKey, const std::vect
     vchKey.reserve(vchPubKey.size() + vchPrivKey.size());
     vchKey.insert(vchKey.end(), vchPubKey.begin(), vchPubKey.end());
     vchKey.insert(vchKey.end(), vchPrivKey.begin(), vchPrivKey.end());
+    const uint256 hash = Hash(vchKey);
+    memory_cleanse(vchKey.data(), vchKey.size());
 
-    return WriteIC(std::make_pair(DBKeys::FALCON_KEY, vchPubKey), std::make_pair(vchPrivKey, Hash(vchKey)), false);
+    return WriteIC(std::make_pair(DBKeys::FALCON_KEY, vchPubKey), std::make_pair(vchPrivKey, hash), false);
 }
 
 bool WalletBatch::WriteCryptedFalconKey(const CFalconPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret)
@@ -375,12 +377,17 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             vchKey.reserve(vchPubKey.size() + vchPrivKey.size());
             vchKey.insert(vchKey.end(), vchPubKey.begin(), vchPubKey.end());
             vchKey.insert(vchKey.end(), vchPrivKey.begin(), vchPrivKey.end());
-            if (Hash(vchKey) != hash) {
+            const bool checksum_ok = (Hash(vchKey) == hash);
+            memory_cleanse(vchKey.data(), vchKey.size());
+            if (!checksum_ok) {
+                memory_cleanse(vchPrivKey.data(), vchPrivKey.size());
                 strErr = "Error reading wallet database: CFalconKey checksum mismatch";
                 return false;
             }
             CFalconKey key;
-            if (!key.Set(vchPrivKey) || key.GetPubKey() != vchPubKey) {
+            const bool key_ok = key.Set(vchPrivKey) && key.GetPubKey() == vchPubKey;
+            memory_cleanse(vchPrivKey.data(), vchPrivKey.size());
+            if (!key_ok) {
                 strErr = "Error reading wallet database: CFalconKey corrupt";
                 return false;
             }
@@ -408,6 +415,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 strErr = "Error reading wallet database: LoadCryptedFalconKey failed";
                 return false;
             }
+            wss.fIsEncrypted = true;
         } else if (strType == DBKeys::KEY) {
             CPubKey vchPubKey;
             ssKey >> vchPubKey;

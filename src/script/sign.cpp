@@ -42,6 +42,7 @@ bool MutableTransactionSignatureCreator::CreateFalconSig(const SigningProvider& 
     if (!provider.GetFalconKey(keyhash, key)) return false;
     pubkey_out = key.GetPubKey();
     if (!pubkey_out.IsValid() || WitnessV2Falcon512(pubkey_out) != keyhash) return false;
+    if (nHashType < 0 || nHashType > 0xff) return false;
     uint8_t hashtype = static_cast<uint8_t>(nHashType);
     uint256 sighash;
     if (!SignatureHashFalcon512(sighash, *txTo, nIn, hashtype, *m_txdata)) return false;
@@ -259,7 +260,10 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
         sigdata.scriptWitness.stack = result;
         sigdata.witness = true;
         result.clear();
-    } else if (solved && whichType == TxoutType::WITNESS_V2_FALCON512 && !P2SH) {
+    } else if (solved && whichType == TxoutType::WITNESS_V2_FALCON512) {
+        if (P2SH) {
+            solved = false;
+        } else {
         WitnessV2Falcon512 keyhash;
         std::copy(result[0].begin(), result[0].end(), keyhash.begin());
         std::vector<unsigned char> sig;
@@ -272,6 +276,7 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
             result.clear();
         } else {
             solved = false;
+        }
         }
     } else if (solved && whichType == TxoutType::WITNESS_UNKNOWN) {
         sigdata.witness = true;

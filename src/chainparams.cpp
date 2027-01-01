@@ -269,7 +269,7 @@ public:
  */
 class CRegTestParams : public CChainParams {
 public:
-    CRegTestParams() {
+    explicit CRegTestParams(const ArgsManager& args) {
         strNetworkID = CBaseChainParams::REGTEST;
         consensus.nSubsidyHalvingInterval = 150;
         consensus.BIP16Exception = uint256();
@@ -280,6 +280,16 @@ public:
         consensus.CSVHeight = 0;
         consensus.SegwitHeight = 0;
         consensus.nFalcon512Height = 0;
+        if (args.IsArgSet("-falcon512height")) {
+            int64_t height = args.GetArg("-falcon512height", consensus.nFalcon512Height);
+            if (height < -1 || height >= std::numeric_limits<int>::max()) {
+                throw std::runtime_error(strprintf("Activation height %ld for falcon512 is out of valid range. Use -1 to disable falcon512.", height));
+            } else if (height == -1) {
+                consensus.nFalcon512Height = std::numeric_limits<int>::max();
+            } else {
+                consensus.nFalcon512Height = static_cast<int>(height);
+            }
+        }
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         consensus.nPowTargetTimespan = 6 * 60;
@@ -379,7 +389,7 @@ std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, c
     else if (chain == CBaseChainParams::SIGNET)
         return std::unique_ptr<const CChainParams>(new CTestNetParams());
     else if (chain == CBaseChainParams::REGTEST)
-        return std::unique_ptr<const CChainParams>(new CRegTestParams());
+        return std::unique_ptr<const CChainParams>(new CRegTestParams(args));
     throw std::runtime_error(strprintf("%s: Unknown chain %s.", __func__, chain));
 }
 

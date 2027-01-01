@@ -49,16 +49,12 @@ do_verify(
     if (v == 0) {
         return -1;
     }
+    /*
+     * Enforce canonical unpadded compressed signature encoding so third parties
+     * cannot malleate a valid signature by appending trailing zero padding.
+     */
     if (v != sigbuflen) {
-        if (sigbuflen == PQCLEAN_FALCONPADDED512_CLEAN_CRYPTO_BYTES - NONCELEN - 1) {
-            while (v < sigbuflen) {
-                if (sigbuf[v++] != 0) {
-                    return -1;
-                }
-            }
-        } else {
-            return -1;
-        }
+        return -1;
     }
 
     /*

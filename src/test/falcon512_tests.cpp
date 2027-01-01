@@ -11,7 +11,10 @@
 #include <outputtype.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
+#include <script/descriptor.h>
 #include <script/interpreter.h>
+#include <script/sigcache.h>
+#include <key.h>
 #include <script/script.h>
 #include <script/script_error.h>
 #include <script/sign.h>
@@ -324,4 +327,287 @@ BOOST_AUTO_TEST_CASE(falcon512_consensus_and_policy)
     }
 }
 
+
+BOOST_AUTO_TEST_CASE(falcon512_pqclean_kat)
+{
+    // Official PQClean falcon-512/clean test vector (i=0, empty message,
+    // testvectors-sha256: e6d6d5b0ee34ccdeabfc9d7e5487adafedec13b425f2fe991a1fa6efff3be68a)
+    const std::vector<unsigned char> kat_pk_bytes = ParseHex("09026e8359bc50f0480943a8eb1503485e07a81915ce50b0ecd7481f974abd2ef79f25bda621f5a33348077daa93a4c7c40228260f6628ea8f29f6ffb8484c260fb6dc437e960b9ba03901c127a5392c3b23daa6bb1626c3a171e2563fd2a320e485b055cd96a383227142411d94b9d8ed023ecda8ffa1e809195bc3ca6000b5fe3c841d89c46b3e9320b5ca633c60abe1cfed8f8ba6e09a786594b3d681433f2cbfb9cecbabbf0f246eda0236e90e54aec2aa61802b238b6540ab888780927e6863fa839a056ccec0fee8852784540486e5be868de304b142a5af9a4454f319187ab551242f84488109ec7b4bde7c77d8a3c1a725ca8466f5f8e4df6d00302595e1af5319d2b1c60287c2a6e95d973e901641657caa67e90f5336ba80312ac2865c3cf408898296f0b9ebde2f1445fe42d5b59b450119e0118191257e7c676794a61b71247de441ee02232dcaf10562bc2862b6e5242419abe29463294a5e4ee9ae7289aff288e922ba2481e297d82ec40317df50d667a70ba6307429ae2345886f0a65fd77a9846f8e9e05960194365a454912570058430e39d6b42eff92be50db049b08830d756a455723025c8aa0e021b60a261242eea50d39295cd95eedb0b694ecc179accb4d151b0883a6e273657d79452cb29d8e930a6683c04a813ce536d584246961c06993cdb9b25bd47a5671469d3cc692c27a742275a5515da729f9d451ab07e71fe612f5b61244495136c2b84f1a7259445a990347585987043c65be281ed4b8b7d6ea0815ed25960b8275282e98bedeab75c8c5fa24a1ef3bcebb731c2e9801dd553a0dcc857eda9a7a19953a9ebe7443c529737d2a0f211486001d4cbad7848b3c0190a0b88b0b897d52b5b2b6e706afce695abbca9c46c152cb68c9c0bbbed083d3e9718c4d8d139e6b23b2c4a408b89fc026160a71e4e18a579c41a7069640bdd2e540dda1b08cb4196364db97bd76feb6caa00419698b520a07ed4f1daa16e75e74b7506d867e57ed6a1d71d7a4a47b944debb2898cba2d9862001363037d51611058507d82d6858537d0543698316bfe20b4b2687339d81fbba3a458469d80c997b97872cd4856671ed000098dc12fe88fa13e563d44ad66b4ad9e2069b17eb1eb6929034268d36747793a0400e4e868a83781b6455b8c8ca289d933b4a895b6ac44e2aac81f84ae7547c21a9203093cfb0b4de7120c833360013dae2ce841ad89ec1dda8bba0f2cd9095c9dc9f46ce06ec522bac911c7");
+    const std::vector<unsigned char> kat_sk_bytes = ParseHex("59ff4001f7effd07e040ffb0822bf08213cffff3913b1440bfe80042ec4f81080ffb002fc4041041f4bf43f81f01f860c1e3a17c0fd186f8407e07dec0f7d084fc603b040f80f40e392010fd0fd084f3a081f02005141ec30bee80f02fbc185fc3fc0141f832be0bf041281ec41bc13d043f7ff821c3f03d45f80207e41f83fbff3a07f20613f104105f030c7f04efdf0123a1010fb03af81fbbe02f7defd0fdec417d103fff07ef03f7c2071c3040f40ffcf471c313ef79002d7bffad83101f3c07f27fd400440831bff3ce4414317b0820760c3efd043fbe0ffffe1beef914107807ffc6fff102fb81030401bff3e081ec3fc01360b937dfc2f3efc207d186ffff7d0c4080f832c3f7e13bffcfc40c303debc137085f4317f07d005fbce7c03f181f7ff80f80e80ff81810c2f3a085f4114507f088001f3f089ec5f38ffe0030bd03e0800c9079002f7debee73085045f830ba0fbfbe03cfc2dbcfbaeba07d100078ec8ec0e4313f0021380411fc0051430c4fb8f81041f8613b0000850fd03d0bef400400822bce4023dec1038f7bf07efb0420bffc317b141e3cf4333c0fb1c2041fc2fffff808503bf05207f02f06101003003fc1f3f0c2ec3f3e0040c31fc283188f0607df8507f13a086fbe17e082f87fc6f48fc1dc7042102001141efb0bff3a0bbffdf030fffbe07de87e41fc5ec30c2f820bdefe0fb0fb2c2fc2e82ffb180efe0bcff8dc4ebcfc1041101fc4ffce7efff2421fe10104413df01f82242101efe001f80082e3cfc00fd17fffcfc5ffd0020420c3ec2100ebef3f2431380c4007ff9004f0408123d0ba0c2e44f7c043178fff002f011ba002000f80003e7efc30c307d03a13b2bbf84144f7afc0f7a0fb042fbffc40411ffcc1f3d0fff83106ffe0fdfffeff23bef90040bef8107bf3ff3c0bc0befbbec0146044fc5ec6e82fc80060420c70001840c51010fcdc3f00f85041f84081ec023c0ff0ff0fcfff001042cbd0c1efd1401c40be0bcf01f410bff06f4303d03f10103dffde8213b07fe80f7dec0fbf0fe0430fb1fc102fbf03ff40f44efdf3bebefc10c70c0085e50ad5e14bebdc20ff14ff08bddcf22af20b1c36f8170cfafcd304f1063b1d070400fc09de0adc09fc17fb461defef20ff120b0114df2902e2ed130aff3d311ce715180bbef700080cea20f013111fffd3d6f8f20de0e6fdf404181c14fefdefddf203122df609f2071b0de5d01ee7f3171aec08d912150ce805dc170c14ed1116fceae6040ae51601f6f7172206030a05fb1e012212f5ec12ef13fb1aef0c0d12163c39cc0e1be008ebfffc0502eafce7d7e0f4ec3efaf71c03fb0ff4090d0d2f24023503f1f5f9dd19f5d80ef80bda0ddacce9f61f27ebf2d910092411fde2faf32d1b1314ef0a26fbfc093009f926290deae400300b0bf1000e0538e9eaf8c8fd073f180f0ce419261df3f21617071c0efaf717ccdcff09e4cef614eb16ebf2bacbe80122fbecea1ce70403e5eef7dce5fa32110817f5dfe010fafdf80715dce30afb0ff2f720e0f4ff0c24fce3081ef31b020f03eaf50ddc25e405f809c81e23dd0c1325013f03cfdc04f6f0090ee6f5040929ed03f8cff9ffdc03f4cb0e09ffdd21efdafaf8fb110ff82f2103e5f020eff4fbfe36f4f301f30ee20ff9fb1dee14091bfcd60e25ff28be1631e9ddfddbf801f2fe172d2417dae70dc300f10022ef112d392d26f9f4f50ce40e221812ec141ff7080b0ae7bc55e3ebf6c8e42a01fd0aea0cf3facff6e6f921e415ed0af208d00dee30ce220b0a04fd0cf51a");
+    const std::vector<unsigned char> kat_sig_bytes = ParseHex("3940a6ab254506d8c1176a33c4a1b2879604b1b80df48d31dd0d399dc91d8530b72c5d9a9920f33b43c4c838f79a940cfa3113db959f608516aebad10cc3a269db613ec2bd68f483e1866a28d84d231b1330eb74fa7146a350b5d3850e4d3a74a927699082c52828975628848f6efd62a5d7186b3998b6afce9a6b7fd3b8c85e47b2977453c68f439a8f79b3c92e1e8f8aec78aa75f8b3642c4a24fe4cb24ba7ce2743cfd2f2d0cc9ca550a544d84503704a052a6707bbbb15ae5ade9cf55df5222b9b5f3b32989963570ad9c8c18b12ef27d67639d5a745298a498eeeb18cf5bf2a1672aafb293718fe5a66ffd9a264821b03d1dd7ed1646cd2afb64e13fac4b3ab25654142a449c24147c1a2b053b78c620489f547b70924c1a444959d242d7e65f9e9a2e89321277ca944d072b6c7c31ebae23aab5af844ad6f406daccc3212f0a4e55cf05ef2d0e1356d8c24449ac0da1589ecf1543709ecf35ac5334bb9d885f29ecc0fc310d6ca9d249bfb587fe8b72f337f0fb5685d3a348517c3673e928d1a210f809fc9aa8308274d0b1094ce98baa79b14c1a155739bf6c61776458a1a0c23516d53e5efe3775fedea28a422aac51a2c52b0a5b14765d46775fb1b9dfb5d18c2e994fa9cc889401ededb04d25f3cb8051ee90718f9860511de44dc8cf6237eb94935522e454aa93f8d59a77f0ff289a75c79b889db53dd7f6769b20a88c35f490b2fe4d60e357a9d0b159f4bd9ccc7997409968f93ea9ce0a563a9f3dada0c6cc890c8f362094ce2fe6176292f52dc537d15f455196d48d4629991ce152a836b3483ab5b23624bc8fc79abf3e66366c4ceaf09e1de4c70798e6b251478bed6d6812a45658d4ae72b308e152fb1cde0a93924514c48d9d94204807fd8678d2e72a846d936ccb9574d2685");
+
+    BOOST_REQUIRE_EQUAL(kat_pk_bytes.size(), FALCON512_PUBKEY_SIZE);
+    BOOST_REQUIRE_EQUAL(kat_sk_bytes.size(), FALCON512_PRIVKEY_SIZE);
+    BOOST_REQUIRE(kat_sig_bytes.size() >= FALCON512_MIN_SIG_SIZE);
+    BOOST_REQUIRE(kat_sig_bytes.size() <= FALCON512_MAX_SIG_SIZE);
+
+    CFalconPubKey pk;
+    pk.Set(kat_pk_bytes);
+    BOOST_CHECK(pk.IsValid());
+
+    CFalconKey sk;
+    BOOST_REQUIRE(sk.Set(kat_sk_bytes));
+    BOOST_CHECK(sk.IsValid());
+    BOOST_CHECK(sk.GetPubKey() == pk);
+
+    const std::vector<unsigned char> empty_msg;
+    BOOST_CHECK(Falcon512Verify(kat_sig_bytes, empty_msg, kat_pk_bytes));
+
+    // Single-bit mutation must fail
+    std::vector<unsigned char> bad_sig = kat_sig_bytes;
+    bad_sig[bad_sig.size() / 2] ^= 0x01;
+    BOOST_CHECK(!Falcon512Verify(bad_sig, empty_msg, kat_pk_bytes));
+
+    // Zero-padding to PQClean padded length (666 bytes) must be rejected (no witness malleability)
+    BOOST_REQUIRE(kat_sig_bytes.size() < 666);
+    std::vector<unsigned char> padded_sig = kat_sig_bytes;
+    padded_sig.resize(666, 0x00);
+    BOOST_CHECK(!Falcon512Verify(padded_sig, empty_msg, kat_pk_bytes));
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_canonical_sig_and_all_hashtypes_and_malformed_witness)
+{
+    CFalconKey key;
+    BOOST_REQUIRE(key.MakeNewKey());
+    CFalconPubKey pk = key.GetPubKey();
+    const CScript spk = GetScriptForDestination(WitnessV2Falcon512(pk));
+
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    mtx.vin.resize(1);
+    mtx.vin[0].prevout = COutPoint(uint256S("2222222222222222222222222222222222222222222222222222222222222222"), 0);
+    mtx.vin[0].nSequence = CTxIn::SEQUENCE_FINAL;
+    mtx.vout.resize(2);
+    mtx.vout[0].nValue = 25 * COIN;
+    mtx.vout[0].scriptPubKey = spk;
+    mtx.vout[1].nValue = 24 * COIN;
+    mtx.vout[1].scriptPubKey = CScript() << OP_RETURN << std::vector<unsigned char>{0x01, 0x02};
+
+    CTxOut prevout(50 * COIN, spk);
+    std::vector<CTxOut> spent_outputs{prevout};
+    CTransaction txConst(mtx);
+    PrecomputedTransactionData txdata;
+    txdata.Init(txConst, std::vector<CTxOut>(spent_outputs));
+    TransactionSignatureChecker checker(&txConst, 0, prevout.nValue, txdata);
+    const unsigned int active_flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_FALCON512;
+
+    // 1. Test all 256 hashtype bytes: 7 valid succeed, 249 invalid fail with SCRIPT_ERR_FALCON512_SIG_HASHTYPE
+    std::vector<unsigned char> sample_sig;
+    for (int ht = 0; ht <= 0xff; ++ht) {
+        const uint8_t hashtype = static_cast<uint8_t>(ht);
+        const bool is_valid_ht = (hashtype <= 0x03) || (hashtype >= 0x81 && hashtype <= 0x83);
+        uint256 sighash;
+        if (is_valid_ht) {
+            BOOST_REQUIRE(SignatureHashFalcon512(sighash, txConst, 0, hashtype, txdata));
+            std::vector<unsigned char> sig;
+            BOOST_REQUIRE(key.Sign(sighash, sig));
+            if (sample_sig.empty() && sig.size() < 666) sample_sig = sig;
+            sig.push_back(hashtype);
+            CScriptWitness wit;
+            wit.stack = {sig, std::vector<unsigned char>(pk.begin(), pk.end())};
+            ScriptError serror = SCRIPT_ERR_OK;
+            BOOST_CHECK(VerifyScript(CScript(), spk, &wit, active_flags, checker, &serror));
+            BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_OK);
+        } else {
+            BOOST_CHECK(!SignatureHashFalcon512(sighash, txConst, 0, hashtype, txdata));
+            std::vector<unsigned char> fake_sig(FALCON512_MIN_SIG_SIZE, 0x39);
+            fake_sig.push_back(hashtype);
+            CScriptWitness wit;
+            wit.stack = {fake_sig, std::vector<unsigned char>(pk.begin(), pk.end())};
+            ScriptError serror = SCRIPT_ERR_OK;
+            BOOST_CHECK(!VerifyScript(CScript(), spk, &wit, active_flags, checker, &serror));
+            BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_FALCON512_SIG_HASHTYPE);
+        }
+    }
+
+    // 2. SIGHASH_DEFAULT (0x00) vs SIGHASH_ALL (0x01) must NOT be interchangeable
+    {
+        uint256 sh0, sh1;
+        BOOST_REQUIRE(SignatureHashFalcon512(sh0, txConst, 0, SIGHASH_DEFAULT, txdata));
+        BOOST_REQUIRE(SignatureHashFalcon512(sh1, txConst, 0, SIGHASH_ALL, txdata));
+        BOOST_CHECK(sh0 != sh1);
+        std::vector<unsigned char> sig0;
+        BOOST_REQUIRE(key.Sign(sh0, sig0));
+        sig0.push_back(SIGHASH_ALL); // wrong trailing byte
+        CScriptWitness wit;
+        wit.stack = {sig0, std::vector<unsigned char>(pk.begin(), pk.end())};
+        ScriptError serror = SCRIPT_ERR_OK;
+        BOOST_CHECK(!VerifyScript(CScript(), spk, &wit, active_flags, checker, &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_FALCON512_SIG);
+    }
+
+    // 3. Zero-padding malleability rejected in consensus VerifyScript
+    {
+        uint256 sh;
+        BOOST_REQUIRE(SignatureHashFalcon512(sh, txConst, 0, SIGHASH_ALL, txdata));
+        std::vector<unsigned char> sig;
+        for (int tries = 0; tries < 32; ++tries) {
+            BOOST_REQUIRE(key.Sign(sh, sig));
+            if (sig.size() < 666) break;
+        }
+        BOOST_REQUIRE(sig.size() < 666);
+        std::vector<unsigned char> padded = sig;
+        padded.resize(666, 0x00);
+        padded.push_back(SIGHASH_ALL);
+        CScriptWitness wit;
+        wit.stack = {padded, std::vector<unsigned char>(pk.begin(), pk.end())};
+        ScriptError serror = SCRIPT_ERR_OK;
+        BOOST_CHECK(!VerifyScript(CScript(), spk, &wit, active_flags, checker, &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_FALCON512_SIG);
+
+        // Appending 1 trailing byte also rejected
+        std::vector<unsigned char> extra = sig;
+        extra.push_back(0x00);
+        extra.push_back(SIGHASH_ALL);
+        wit.stack[0] = extra;
+        BOOST_CHECK(!VerifyScript(CScript(), spk, &wit, active_flags, checker, &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_FALCON512_SIG);
+    }
+
+    // 4. Exhaustive malformed witness shapes
+    {
+        uint256 sh;
+        BOOST_REQUIRE(SignatureHashFalcon512(sh, txConst, 0, SIGHASH_ALL, txdata));
+        std::vector<unsigned char> valid_sig;
+        BOOST_REQUIRE(key.Sign(sh, valid_sig));
+        valid_sig.push_back(SIGHASH_ALL);
+        std::vector<unsigned char> pk_vec(pk.begin(), pk.end());
+        ScriptError serror = SCRIPT_ERR_OK;
+
+        // 3 stack items
+        CScriptWitness w3;
+        w3.stack = {valid_sig, pk_vec, {0x00}};
+        BOOST_CHECK(!VerifyScript(CScript(), spk, &w3, active_flags, checker, &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+
+        // Oversize pubkey (898 bytes)
+        std::vector<unsigned char> pk_over = pk_vec;
+        pk_over.push_back(0x00);
+        CScriptWitness w_pk_over;
+        w_pk_over.stack = {valid_sig, pk_over};
+        BOOST_CHECK(!VerifyScript(CScript(), spk, &w_pk_over, active_flags, checker, &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_FALCON512_PUBKEY);
+
+        // Undersize pubkey (896 bytes)
+        std::vector<unsigned char> pk_under(pk_vec.begin(), pk_vec.end() - 1);
+        CScriptWitness w_pk_under;
+        w_pk_under.stack = {valid_sig, pk_under};
+        BOOST_CHECK(!VerifyScript(CScript(), spk, &w_pk_under, active_flags, checker, &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_FALCON512_PUBKEY);
+
+        // Invalid mod-q coefficient >= 12289 (all 0xff after 0x09 header)
+        std::vector<unsigned char> pk_badq(FALCON512_PUBKEY_SIZE, 0xff);
+        pk_badq[0] = 0x09;
+        BOOST_CHECK(!Falcon512ValidatePubKey(pk_badq));
+        CScriptWitness w_badq;
+        w_badq.stack = {valid_sig, pk_badq};
+        BOOST_CHECK(!VerifyScript(CScript(), spk, &w_badq, active_flags, checker, &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_FALCON512_PUBKEY);
+
+        // Zero-length sig, 42-byte sig, 754-byte sig
+        for (size_t bad_len : std::vector<size_t>{0, FALCON512_MIN_SIG_SIZE, FALCON512_MAX_SIG_SIZE + 2}) {
+            CScriptWitness w_sz;
+            w_sz.stack = {std::vector<unsigned char>(bad_len, 0x39), pk_vec};
+            BOOST_CHECK(!VerifyScript(CScript(), spk, &w_sz, active_flags, checker, &serror));
+            BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_FALCON512_SIG_SIZE);
+        }
+
+        // Non-32-byte Witness v2 program (20 bytes) remains upgradable (not treated as Falcon-512)
+        CScript spk_v2_20 = CScript() << OP_2 << std::vector<unsigned char>(20, 0xab);
+        CScriptWitness w_empty;
+        BOOST_CHECK(VerifyScript(CScript(), spk_v2_20, &w_empty, active_flags, checker, &serror));
+        BOOST_CHECK(!VerifyScript(CScript(), spk_v2_20, &w_empty, active_flags | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM, checker, &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_mixed_ecdsa_sigops_sigcache_descriptors)
+{
+    // 1. Mixed 3-input transaction: P2PKH (ECDSA) + P2WPKH (ECDSA) + Witness v2 Falcon-512
+    CKey ecdsa_legacy, ecdsa_segwit;
+    ecdsa_legacy.MakeNewKey(true);
+    ecdsa_segwit.MakeNewKey(true);
+    CFalconKey falcon_key;
+    BOOST_REQUIRE(falcon_key.MakeNewKey());
+    CFalconPubKey falcon_pk = falcon_key.GetPubKey();
+
+    const CScript spk0 = GetScriptForDestination(PKHash(ecdsa_legacy.GetPubKey()));
+    const CScript spk1 = GetScriptForDestination(WitnessV0KeyHash(ecdsa_segwit.GetPubKey()));
+    const CScript spk2 = GetScriptForDestination(WitnessV2Falcon512(falcon_pk));
+
+    FillableSigningProvider keystore;
+    BOOST_REQUIRE(keystore.AddKey(ecdsa_legacy));
+    BOOST_REQUIRE(keystore.AddKey(ecdsa_segwit));
+    BOOST_REQUIRE(keystore.AddFalconKeyPubKey(falcon_key, falcon_pk));
+
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    mtx.vin.resize(3);
+    mtx.vin[0].prevout = COutPoint(uint256S("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), 0);
+    mtx.vin[1].prevout = COutPoint(uint256S("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), 1);
+    mtx.vin[2].prevout = COutPoint(uint256S("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"), 2);
+    mtx.vout.resize(1);
+    mtx.vout[0].nValue = 29 * COIN;
+    mtx.vout[0].scriptPubKey = spk2;
+
+    std::vector<CTxOut> spent{CTxOut(10 * COIN, spk0), CTxOut(10 * COIN, spk1), CTxOut(10 * COIN, spk2)};
+    std::map<COutPoint, Coin> coin_map;
+    for (size_t i = 0; i < 3; ++i) coin_map[mtx.vin[i].prevout] = Coin(spent[i], 1, false);
+
+    std::map<int, std::string> input_errors;
+    BOOST_REQUIRE(SignTransaction(mtx, &keystore, coin_map, SIGHASH_ALL, input_errors));
+    BOOST_CHECK(input_errors.empty());
+
+    const CTransaction txConst(mtx);
+    PrecomputedTransactionData txdata;
+    txdata.Init(txConst, std::vector<CTxOut>(spent));
+    const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS;
+
+    // Verify with CachingTransactionSignatureChecker twice (second hits Falcon-512 sigcache)
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool store = (pass == 0);
+        for (size_t i = 0; i < 3; ++i) {
+            ScriptError serror = SCRIPT_ERR_OK;
+            CachingTransactionSignatureChecker checker(&txConst, i, spent[i].nValue, store, txdata);
+            BOOST_CHECK(VerifyScript(txConst.vin[i].scriptSig, spent[i].scriptPubKey, &txConst.vin[i].scriptWitness, flags, checker, &serror));
+            BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_OK);
+        }
+    }
+
+    // 2. CountWitnessSigOps soft-fork gating & P2SH exclusion regression test
+    const unsigned int pre_flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS;
+    const unsigned int post_flags = pre_flags | SCRIPT_VERIFY_FALCON512;
+    BOOST_CHECK_EQUAL(CountWitnessSigOps(CScript(), spk2, &txConst.vin[2].scriptWitness, pre_flags), 0U);
+    BOOST_CHECK_EQUAL(CountWitnessSigOps(CScript(), spk2, &txConst.vin[2].scriptWitness, post_flags), 1U);
+    // P2SH-wrapped Witness v2 must count 0 sigops (not Falcon-512)
+    const CScript p2sh_spk = GetScriptForDestination(ScriptHash(spk2));
+    const CScript p2sh_sig = CScript() << ToByteVector(spk2);
+    BOOST_CHECK_EQUAL(CountWitnessSigOps(p2sh_sig, p2sh_spk, &txConst.vin[2].scriptWitness, post_flags), 0U);
+
+    // 3. Descriptor GetOutputType regression test (WitnessV0KeyHash/ScriptHash -> BECH32, WitnessV2Falcon512 -> FALCON512)
+    SelectParams(CBaseChainParams::REGTEST);
+    FlatSigningProvider dummy_provider;
+    std::string desc_err;
+    auto d_wpkh = Parse("addr(" + EncodeDestination(WitnessV0KeyHash(ecdsa_segwit.GetPubKey())) + ")", dummy_provider, desc_err);
+    BOOST_REQUIRE(d_wpkh);
+    BOOST_CHECK(d_wpkh->GetOutputType() == OutputType::BECH32);
+
+    auto d_wsh = Parse("addr(" + EncodeDestination(WitnessV0ScriptHash(spk0)) + ")", dummy_provider, desc_err);
+    BOOST_REQUIRE(d_wsh);
+    BOOST_CHECK(d_wsh->GetOutputType() == OutputType::BECH32);
+
+    auto d_falcon = Parse("addr(" + EncodeDestination(WitnessV2Falcon512(falcon_pk)) + ")", dummy_provider, desc_err);
+    BOOST_REQUIRE(d_falcon);
+    BOOST_CHECK(d_falcon->GetOutputType() == OutputType::FALCON512);
+
+    auto d_raw_wpkh = Parse("raw(" + HexStr(spk1) + ")", dummy_provider, desc_err);
+    BOOST_REQUIRE(d_raw_wpkh);
+    BOOST_CHECK(d_raw_wpkh->GetOutputType() == OutputType::BECH32);
+
+    auto d_raw_falcon = Parse("raw(" + HexStr(spk2) + ")", dummy_provider, desc_err);
+    BOOST_REQUIRE(d_raw_falcon);
+    BOOST_CHECK(d_raw_falcon->GetOutputType() == OutputType::FALCON512);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
+

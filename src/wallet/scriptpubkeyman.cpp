@@ -251,8 +251,9 @@ bool LegacyScriptPubKeyMan::CheckDecryptionKey(const CKeyingMaterial& master_key
     {
         LOCK(cs_KeyStore);
         assert(mapKeys.empty());
+        assert(mapFalconKeys.empty());
 
-        bool keyPass = mapCryptedKeys.empty(); // Always pass when there are no encrypted keys
+        bool keyPass = mapCryptedKeys.empty() && mapCryptedFalconKeys.empty(); // Always pass when there are no encrypted keys
         bool keyFail = false;
         CryptedKeyMap::const_iterator mi = mapCryptedKeys.begin();
         WalletBatch batch(m_storage.GetDatabase());
@@ -274,6 +275,23 @@ bool LegacyScriptPubKeyMan::CheckDecryptionKey(const CKeyingMaterial& master_key
                 batch.WriteCryptedKey(vchPubKey, vchCryptedSecret, mapKeyMetadata[vchPubKey.GetID()]);
             }
         }
+        if (!keyFail) {
+            for (const auto& entry : mapCryptedFalconKeys) {
+                const CFalconPubKey& vchPubKey = entry.second.first;
+                const std::vector<unsigned char>& vchCryptedSecret = entry.second.second;
+                CKeyingMaterial vchSecret;
+                CFalconKey key;
+                if (!DecryptSecret(master_key, vchCryptedSecret, vchPubKey.GetHash(), vchSecret) ||
+                    !key.Set(vchSecret) || key.GetPubKey() != vchPubKey) {
+                    keyFail = true;
+                    break;
+                }
+                keyPass = true;
+                if (fDecryptionThoroughlyChecked) {
+                    break;
+                }
+            }
+        }
         if (keyPass && keyFail)
         {
             LogPrintf("The wallet is probably corrupted: Some keys decrypt but not all.\n");
@@ -290,7 +308,7 @@ bool LegacyScriptPubKeyMan::Encrypt(const CKeyingMaterial& master_key, WalletBat
 {
     LOCK(cs_KeyStore);
     encrypted_batch = batch;
-    if (!mapCryptedKeys.empty()) {
+    if (!mapCryptedKeys.empty() || !mapCryptedFalconKeys.empty()) {
         encrypted_batch = nullptr;
         return false;
     }
@@ -536,7 +554,7 @@ bool LegacyScriptPubKeyMan::Upgrade(int prev_version, int new_version, bilingual
 bool LegacyScriptPubKeyMan::HavePrivateKeys() const
 {
     LOCK(cs_KeyStore);
-    return !mapKeys.empty() || !mapCryptedKeys.empty();
+    return !mapKeys.empty() || !mapCryptedKeys.empty() || !mapFalconKeys.empty() || !mapCryptedFalconKeys.empty();
 }
 
 void LegacyScriptPubKeyMan::RewriteDB()

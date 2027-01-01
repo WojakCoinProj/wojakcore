@@ -2706,6 +2706,10 @@ OutputType CWallet::SanitizeOutputType(const OutputType type) const
         // WojakCoin: chain has not activated segwit yet, force legacy (base58) addresses.
         return OutputType::LEGACY;
     }
+    if (type == OutputType::FALCON512 && !chain().isFalcon512Active()) {
+        // WojakCoin: chain has not activated Falcon-512 yet, force legacy (base58) addresses.
+        return OutputType::LEGACY;
+    }
     return type;
 }
 
