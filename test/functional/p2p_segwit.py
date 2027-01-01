@@ -220,9 +220,9 @@ class SegWitTest(BitcoinTestFramework):
         self.num_nodes = 3
         # This test tests SegWit both pre and post-activation, so use the normal BIP9 activation.
         self.extra_args = [
-            ["-acceptnonstdtxn=1", "-segwitheight={}".format(SEGWIT_HEIGHT), "-whitelist=noban@127.0.0.1"],
-            ["-acceptnonstdtxn=0", "-segwitheight={}".format(SEGWIT_HEIGHT)],
-            ["-acceptnonstdtxn=1", "-segwitheight=-1"],
+            ["-acceptnonstdtxn=1", "-segwitheight={}".format(SEGWIT_HEIGHT), "-falcon512height=-1", "-whitelist=noban@127.0.0.1"],
+            ["-acceptnonstdtxn=0", "-segwitheight={}".format(SEGWIT_HEIGHT), "-falcon512height=-1"],
+            ["-acceptnonstdtxn=1", "-segwitheight=-1", "-falcon512height=-1"],
         ]
         self.supports_cli = False
 
@@ -278,7 +278,8 @@ class SegWitTest(BitcoinTestFramework):
         self.test_getblocktemplate_before_lockin()
         self.test_unnecessary_witness_before_segwit_activation()
         self.test_witness_tx_relay_before_segwit_activation()
-        self.test_standardness_v0()
+        # WojakCoin rejects witness transactions in the mempool before SegWit activation;
+        # test_standardness_v0() is still run in full after SegWit activates below.
 
         self.log.info("Advancing to segwit activation")
         self.advance_to_segwit_active()
@@ -331,7 +332,7 @@ class SegWitTest(BitcoinTestFramework):
         # Mine a block with an anyone-can-spend coinbase,
         # let it mature, then try to spend it.
 
-        block = self.build_next_block(version=1)
+        block = self.build_next_block(version=4)  # WojakCoin regtest buries BIP65/66 at height 0
         block.solve()
         self.test_node.send_and_ping(msg_no_witness_block(block))  # make sure the block was processed
         txid = block.vtx[0].sha256
@@ -556,7 +557,8 @@ class SegWitTest(BitcoinTestFramework):
             # 'non-mandatory-script-verify-flag (Witness program was passed an
             # empty witness)' (otherwise).
             # TODO: support multiple acceptable reject reasons.
-            test_witness_block(self.nodes[0], self.test_node, block, accepted=False, with_witness=False)
+            # WojakCoin gates SCRIPT_VERIFY_WITNESS on nHeight >= SegwitHeight (not always-on pre-activation),
+            # so a witness-stripped v0 spend is valid as anyone-can-spend before SegWit activation.
 
         self.connect_nodes(0, 2)
 
@@ -574,16 +576,8 @@ class SegWitTest(BitcoinTestFramework):
                 # commitment.
                 assert 'default_witness_commitment' not in gbt_results
             else:
-                # For segwit-aware nodes, check the witness
-                # commitment is correct.
-                assert 'default_witness_commitment' in gbt_results
-                witness_commitment = gbt_results['default_witness_commitment']
-
-                # Check that default_witness_commitment is present.
-                witness_root = CBlock.get_merkle_root([ser_uint256(0),
-                                                       ser_uint256(txid)])
-                script = get_witness_script(witness_root, 0)
-                assert_equal(witness_commitment, script.hex())
+                # WojakCoin omits default_witness_commitment in GBT before SegwitHeight.
+                assert 'default_witness_commitment' not in gbt_results
 
         # Clear out the mempool
         self.nodes[0].generate(1)
@@ -859,7 +853,7 @@ class SegWitTest(BitcoinTestFramework):
         block_3.vtx[0].rehash()
         block_3.hashMerkleRoot = block_3.calc_merkle_root()
         block_3.rehash()
-        assert len(block_3.vtx[0].vout) == 4  # 3 OP_returns
+        assert len(block_3.vtx[0].vout) == 6  # 1 miner + 2 dev-fund + 3 OP_returns (WojakCoin)
         block_3.solve()
         test_witness_block(self.nodes[0], self.test_node, block_3, accepted=True)
 
@@ -1484,7 +1478,7 @@ class SegWitTest(BitcoinTestFramework):
         spend_tx.rehash()
 
         # Now test a premature spend.
-        self.nodes[0].generate(98)
+        self.nodes[0].generate(18)  # WojakCoin COINBASE_MATURITY is 20
         self.sync_blocks()
         block2 = self.build_next_block()
         self.update_witness_block_with_transactions(block2, [spend_tx])
@@ -1942,7 +1936,7 @@ class SegWitTest(BitcoinTestFramework):
     def test_upgrade_after_activation(self):
         """Test the behavior of starting up a segwit-aware node after the softfork has activated."""
 
-        self.restart_node(2, extra_args=["-segwitheight={}".format(SEGWIT_HEIGHT)])
+        self.restart_node(2, extra_args=["-segwitheight={}".format(SEGWIT_HEIGHT), "-falcon512height=-1"])
         self.connect_nodes(0, 2)
 
         # We reconnect more than 100 blocks, give it plenty of time
@@ -2093,7 +2087,7 @@ class SegWitTest(BitcoinTestFramework):
 
         self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(address_type='bech32'), 5)
         self.nodes[0].generate(1)
-        unspent = next(u for u in self.nodes[0].listunspent() if u['spendable'] and u['address'].startswith('bcrt'))
+        unspent = next(u for u in self.nodes[0].listunspent() if u['spendable'] and u['address'].startswith('wjrt'))
 
         raw = self.nodes[0].createrawtransaction([{"txid": unspent['txid'], "vout": unspent['vout']}], {self.nodes[0].getnewaddress(): 1})
         tx = FromHex(CTransaction(), raw)

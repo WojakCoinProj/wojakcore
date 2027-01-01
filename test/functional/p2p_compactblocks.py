@@ -244,9 +244,9 @@ class CompactBlocksTest(BitcoinTestFramework):
         version = test_node.cmpct_version
         node = self.nodes[0]
         # Generate a bunch of transactions.
-        node.generate(101)
+        address = node.getnewaddress(address_type="bech32" if use_witness_address else "legacy")  # WojakCoin defaults to legacy
+        node.generatetoaddress(101, address)
         num_transactions = 25
-        address = node.getnewaddress()
 
         segwit_tx_generated = False
         for _ in range(num_transactions):
